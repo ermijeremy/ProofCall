@@ -14,12 +14,14 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.db.session import get_db
-from app.integrations.teleexpert_client import TeleExpertClient, TeleExpertError
+from app.integrations.teleexpert_client import TeleExpertClient, TeleExpertError, TeleExpertHTTPError
 from app.models.recruitment import RecruitmentCampaign, RecruitmentEvent
 from app.schemas.recruitment import (RecruitmentConfig, RecruitmentDialInput, RecruitmentLeadInput,
                                      RecruitmentImportInput, RecruitmentUpdate, assistant_payload)
 from app.services import recruitment_service as service
 from app.services import recruitment_import
+from app.services import recruitment_review
+from fastapi.responses import Response
 from app.core.company_access import workspace_access
 from app.models.employer import Employer
 
@@ -133,6 +135,26 @@ def add_contact(campaign_id: str, data: RecruitmentLeadInput, db: Session = Depe
     return {"lead_id": value.lead_id}
 
 
+@router.put("/campaigns/{campaign_id}/leads/{lead_id}")
+def update_contact(campaign_id: str, lead_id: str, data: RecruitmentLeadInput, db: Session = Depends(get_db)):
+    from app.models.recruitment import RecruitmentLead, RecruitmentCall
+    operation(service.campaign, db, campaign_id)
+    lead = db.get(RecruitmentLead, lead_id)
+    if lead is None or lead.campaign_id != campaign_id:
+        raise HTTPException(status_code=404, detail="Contact not found")
+    if data.phone_number != lead.phone_number:
+        raise HTTPException(status_code=400, detail="Add a separate contact to use a different phone number")
+    if db.scalar(select(RecruitmentCall.request_id).where(RecruitmentCall.lead_id == lead_id,
+                                                       RecruitmentCall.active_lead_id.is_not(None))):
+        raise HTTPException(status_code=409, detail="Wait until this contact's outstanding call is resolved")
+    lead.name = data.name
+    lead.contact_source = data.contact_source
+    lead.contact_permission = data.contact_permission
+    # A new permission attestation never clears a permanent opt-out.
+    db.commit()
+    return {"lead_id": lead.lead_id}
+
+
 @router.post("/campaigns/{campaign_id}/leads/import/preview")
 async def preview_contacts(campaign_id: str, request: Request, db: Session = Depends(get_db)):
     content = bytearray()
@@ -174,6 +196,65 @@ def cancel(request_id: str, db: Session = Depends(get_db), client=Depends(provid
 @router.post("/calls/{request_id}/analysis/retry")
 def retry_analysis(request_id: str, db: Session = Depends(get_db), client=Depends(provider_client)):
     return service.call_view(operation(service.retry_call_analysis, db, request_id, client))
+
+
+@router.get("/calls/{request_id}/review")
+def call_review(request_id: str, db: Session = Depends(get_db), client=Depends(provider_client)):
+    return operation(recruitment_review.review, db, request_id, client)
+
+
+@router.get("/calls/{request_id}/transcript")
+def call_transcript(request_id: str, format: str = "json", db: Session = Depends(get_db), client=Depends(provider_client)):
+    if format not in {"json", "txt"}:
+        raise HTTPException(status_code=400, detail="Choose json or txt transcript format")
+    current = operation(recruitment_review.artifact_call, db, request_id, client)
+    value = operation(recruitment_review.transcript, current, client)
+    if value["state"] == "unavailable":
+        raise HTTPException(status_code=404, detail=value["message"])
+    header = f"Caller transcript source: {value.get('source', 'unknown')}\n" + " ".join(filter(None, [value.get("warning", ""), value.get("review_note", "")])) + "\n\n"
+    body = (json.dumps(value, ensure_ascii=False, indent=2) if format == "json" else
+            header + "\n\n".join(f"[{t['offset_seconds'] if t['offset_seconds'] is not None else '?'}s] {t['role'].title()}\n{t['text']}" for t in value["turns"]))
+    return Response(body, media_type="application/json" if format == "json" else "text/plain",
+                    headers={"Content-Disposition": f'attachment; filename="transcript-{current.request_id}.{format}"'})
+
+
+@router.get("/calls/{request_id}/audio")
+def call_audio(request_id: str, request: Request, download: bool = False,
+               db: Session = Depends(get_db), client=Depends(provider_client)):
+    current = operation(recruitment_review.artifact_call, db, request_id, client)
+    if not current.provider_call_id:
+        raise HTTPException(status_code=404, detail="No audio is available for this call")
+    try:
+        body = client.get_audio(current.provider_call_id)
+    except TeleExpertHTTPError as error:
+        if error.status_code in {404, 409, 410}:
+            raise HTTPException(status_code=404, detail="Saved audio is unavailable or has expired") from None
+        raise HTTPException(status_code=502, detail="The audio provider is unavailable. Try again later.") from None
+    except TeleExpertError:
+        raise HTTPException(status_code=502, detail="The audio provider is unreachable. Try again later.") from None
+    if not body:
+        raise HTTPException(status_code=404, detail="Saved audio is empty")
+    headers = {"Accept-Ranges": "bytes", "Content-Disposition": f'{"attachment" if download else "inline"}; filename="conversation-{current.request_id}.wav"'}
+    range_header = request.headers.get("range")
+    if range_header:
+        import re
+        match = re.fullmatch(r"bytes=(\d*)-(\d*)", range_header)
+        if len(range_header) > 100 or not match or not any(match.groups()):
+            return Response(status_code=416, headers={"Content-Range": f"bytes */{len(body)}"})
+        left, right = match.groups()
+        start = int(left) if left else max(0, len(body) - int(right))
+        end = min(int(right), len(body)-1) if left and right else len(body)-1
+        if start > end or start >= len(body):
+            return Response(status_code=416, headers={"Content-Range": f"bytes */{len(body)}"})
+        headers["Content-Range"] = f"bytes {start}-{end}/{len(body)}"
+        return Response(body[start:end+1], status_code=206, media_type="audio/wav", headers=headers)
+    return Response(body, media_type="audio/wav", headers=headers)
+
+
+@router.get("/campaigns/{campaign_id}/export")
+def export_campaign(campaign_id: str, db: Session = Depends(get_db)):
+    return Response("\ufeff" + operation(recruitment_review.export_csv, db, campaign_id), media_type="text/csv",
+                    headers={"Content-Disposition": 'attachment; filename="recruitment-results.csv"'})
 
 
 @webhook_router.post("/webhook")

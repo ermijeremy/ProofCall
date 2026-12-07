@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 from pydantic import ValidationError
+from app.ethiopian_schedule import spoken_schedule
 from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -87,11 +88,13 @@ def replay_deadline(client: TeleExpertClient, created_at: datetime) -> datetime:
     return created_at + timedelta(seconds=min(ttl - 30, 20 * 3600))
 
 
-def variables(config: RecruitmentConfig, lead: RecruitmentLead | None = None) -> dict:
+def variables(config: RecruitmentConfig, lead: RecruitmentLead | None = None, *, include_callback: bool = True) -> dict:
     data = config.model_dump(mode="json")
-    return {key: data[key] for key in ("training_location", "training_date", "session_one", "session_two", "clock_convention", "timezone")} | {
+    schedule = spoken_schedule(config) if config.purpose == "recruitment" else {}
+    return {key: schedule.get(key, data[key]) for key in ("training_location", "training_date", "session_one", "session_two", "clock_convention", "timezone")} | {
         "recipient_name": lead.name if lead else "Demo recipient",
         "contact_source": lead.contact_source if lead else config.contact_source,
+        **({"callback_number": config.callback_number} if include_callback else {}),
     }
 
 
@@ -123,7 +126,8 @@ def prepare_assistant(db: Session, campaign_id: str, client: TeleExpertClient) -
     if current.assistant_id:
         # Preview verifies that the pinned version, variables, provider and
         # analysis prerequisites remain usable; it never places a phone call.
-        client.preview_assistant(current.assistant_id, current.assistant_version, variables(config))
+        client.preview_assistant(current.assistant_id, current.assistant_version,
+                                 variables(config, include_callback="callback_number" in current.config))
         return current
     response = client.create_assistant(assistant_payload(config))
     assistant_id, version = response.get("id"), response.get("version")
@@ -136,7 +140,7 @@ def prepare_assistant(db: Session, campaign_id: str, client: TeleExpertClient) -
         RecruitmentCampaign.campaign_id == campaign_id,
         RecruitmentCampaign.revision == revision,
         RecruitmentCampaign.assistant_id.is_(None),
-    ).values(assistant_id=assistant_id, assistant_version=version))
+    ).values(assistant_id=assistant_id, assistant_version=version, config=config.model_dump(mode="json")))
     if result.rowcount != 1:
         db.rollback()
         raise RecruitmentConflict("Campaign changed during assistant preparation; reload it")
@@ -185,9 +189,11 @@ def new_call(db: Session, campaign_id: str, lead_id: str, request_id: str,
     config = RecruitmentConfig.model_validate(current.config)
     payload = {
         "phone_number": lead.phone_number, "assistant_id": current.assistant_id,
-        "assistant_version": current.assistant_version, "variables": variables(config, lead),
-        "task": ("Run the configured company questionnaire and record only actual answers." if config.purpose == 'questionnaire' else "Run the configured BeSingularity recruitment invitation. Record attendance intent, not registration."),
-        "response_format": "text", "retries": 0, "answer_timeout_seconds": 45,
+        "assistant_version": current.assistant_version,
+        "variables": variables(config, lead, include_callback="callback_number" in current.config),
+        "task": ("Run the configured company questionnaire and record only actual answers." if config.purpose == 'questionnaire' else
+                 "Run the configured BeSingularity recruitment invitation. State both supplied session times without asking for a choice or attendance confirmation. Record preferences only if volunteered. Give the configured closing once, then end_call."),
+        "response_format": "both", "retries": 0, "answer_timeout_seconds": 45,
         "consent_evidence": {"captured_at": lead.created_at.replace(tzinfo=UTC).timestamp(),
                              "method": "operator_attestation", "reference": lead.contact_source},
     }
@@ -302,6 +308,18 @@ def apply_status(db: Session, current: RecruitmentCall, payload: dict, *, author
         if provider_time:
             values["provider_updated_at"] = provider_time
         outcome = None
+        # Post-call transcription owns no telephone resources. Release the
+        # contact only after a direct provider lookup confirms a dated hangup;
+        # an undated processing event or webhook cannot resolve ownership.
+        if authoritative and status == "processing":
+            disconnected = payload.get("disconnected_at")
+            if isinstance(disconnected, str):
+                try:
+                    ended = datetime.fromisoformat(disconnected.replace("Z", "+00:00"))
+                    if ended.tzinfo is not None and ended <= datetime.now(UTC):
+                        values["active_lead_id"] = None
+                except ValueError:
+                    pass
         if status in TERMINAL:
             if status == "completed":
                 result = payload.get("result")
@@ -313,6 +331,19 @@ def apply_status(db: Session, current: RecruitmentCall, payload: dict, *, author
                     outcome = validate_campaign_result(RecruitmentConfig.model_validate(
                         {k: v for k, v in current.campaign_snapshot.items() if k != 'revision'}), result.get("analysis"))
                     values.update(result=outcome.model_dump(), result_state="ready", active_lead_id=None)
+                    if getattr(outcome, "recognition_uncertainties", []):
+                        values.update(result_state="needs_review", error="Some caller wording is uncertain. Review the saved audio before treating the findings as confirmed.")
+                    transcript = result.get("transcript")
+                    quality = result.get("transcript_quality")
+                    source = quality.get("caller_transcript_source") if isinstance(quality, dict) else None
+                    if source is None and isinstance(transcript, dict):
+                        source = transcript.get("caller_transcript_source")
+                    if source in {"conversation_fallback", "mixed", "unavailable"}:
+                        values.update(result_state="needs_review", error=(
+                            "Analysis uses fallback caller recognition. Verify important findings against the recording before treating them as confirmed."))
+                    if isinstance(quality, dict) and quality.get("call_failure_reason"):
+                        values.update(result_state="needs_review", error=(
+                            "The voice session ended after a provider or audio transport failure. Review the saved conversation; a disconnected call does not establish task completion."))
                 except (ValidationError, ValueError):
                     if current.result_state != "ready":
                         analysis_error = result.get("analysis_error")
@@ -409,7 +440,8 @@ def reconcile(db: Session, client: TeleExpertClient | None = None) -> None:
     """Repair received events and poll known active calls; never originate calls."""
     drain_events(db)
     pending = db.scalars(select(RecruitmentCall).where(
-        RecruitmentCall.provider_call_id.is_not(None), RecruitmentCall.active_lead_id.is_not(None),
+        RecruitmentCall.provider_call_id.is_not(None),
+        (RecruitmentCall.active_lead_id.is_not(None)) | (RecruitmentCall.status == "processing"),
         (~RecruitmentCall.status.in_(TERMINAL)) | (RecruitmentCall.result_state.in_(("pending", "needs_review"))))).all()
     if not pending:
         return
@@ -435,6 +467,9 @@ def campaign_view(current: RecruitmentCampaign) -> dict:
 
 def call_view(current: RecruitmentCall) -> dict:
     return {"request_id": current.request_id, "lead_id": current.lead_id,
+            "contact_name": current.request_payload.get("variables", {}).get("recipient_name", ""),
+            "contact_source": current.request_payload.get("variables", {}).get("contact_source", ""),
+            "phone_number": current.request_payload.get("phone_number", ""),
             "purpose": current.campaign_snapshot.get('purpose', 'recruitment'),
             "questions": current.campaign_snapshot.get('questions', []),
             "company_name": current.campaign_snapshot.get('company_name', 'BeSingularity'),

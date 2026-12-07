@@ -208,3 +208,27 @@ def test_questionnaire_rejects_missing_or_extra_question_answers(setup):
         validate_campaign_result(config, value)
     with pytest.raises(ValueError):
         RecruitmentConfig(purpose='questionnaire', questions=[])
+
+
+def test_signing_into_another_company_replaces_old_browser_session(setup, db):
+    client, _, _ = setup
+    a = provision(client, 'Alpha switch test', 'alpha.switch')
+    old_headers = activate(client, a)
+    old_raw = old_headers['Cookie'].split('=', 1)[1]
+    b = provision(client, 'Beta switch test', 'beta.switch')
+    session, _ = login(client, b)
+    assert session['company_id'] == b['company_id']
+    assert session['must_change_password'] is True
+    assert db.get(CompanySession, hashlib.sha256(old_raw.encode()).hexdigest()) is None
+    assert client.get('/api/company-auth/session').json()['company_id'] == b['company_id']
+    assert client.get('/api/company-auth/session', headers={'Cookie': old_headers['Cookie']}).status_code == 401
+
+
+def test_login_shell_offers_explicit_session_choice_without_private_bootstrap(setup):
+    client, _, _ = setup
+    response = client.get('/login')
+    assert response.status_code == 200
+    for element in ('existing-session', 'continue-workspace', 'sign-out-account', 'company-login'):
+        assert f'id="{element}"' in response.text
+    assert 'company-login.js?v=company-switch-2' in response.text
+    assert 'temporary_password' not in response.text

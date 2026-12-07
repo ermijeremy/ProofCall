@@ -9,7 +9,7 @@
 <div id="admin-workspace" hidden>
 <section class="round-panel"><h2>Companies</h2><p class="muted">Each company has its own login, campaigns, questions, contacts and call results.</p><div id="company-list"></div></section>
 <form id="admin-create" class="round-panel demo-access"><h2>Add a company</h2><label>Company name <input name="name" maxlength="255" required></label><label>Initial username <input name="username" minlength="3" maxlength="80" pattern="[A-Za-z0-9_.@-]+" autocomplete="off" required></label><button class="primary-button">Create company and initial login</button></form>
-<section id="initial-credentials" class="round-panel" hidden><h2>Initial login — copy before closing</h2><p class="muted">Give these credentials and the workspace link to the company. They must change the password on first sign in. A reset ends existing sessions.</p><pre id="credentials-text"></pre><button id="hide-credentials" class="ghost-button">Hide credentials</button></section>
+<section id="initial-credentials" class="round-panel" hidden><h2>Initial login — copy before closing</h2><p class="muted">Copy the username and temporary password, then open Company sign in. Enter the new credentials and choose a password of at least 12 characters.</p><pre id="credentials-text"></pre><div class="button-row"><a href="/login" class="secondary-button">Company sign in</a><button id="hide-credentials" class="ghost-button">Hide credentials</button></div></section>
 <button id="admin-lock" class="ghost-button">Lock administration</button>
 </div></div>
 {% endblock %}

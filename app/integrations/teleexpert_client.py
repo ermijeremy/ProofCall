@@ -106,8 +106,8 @@ class TeleExpertClient:
             if len(detail) > 500:
                 detail = detail[:500] + "..."
             suffix = f": {detail}" if detail else ""
-            raise TeleExpertError(
-                f"TeleExpert request failed ({exc.response.status_code}){suffix}"
+            raise TeleExpertHTTPError(
+                f"TeleExpert request failed ({exc.response.status_code}){suffix}", exc.response.status_code
             ) from exc
         except httpx.HTTPError as exc:
             raise TeleExpertError(f"TeleExpert request failed: {exc}") from exc

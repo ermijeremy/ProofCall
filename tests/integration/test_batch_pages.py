@@ -46,11 +46,11 @@ def test_legacy_company_link_redirects_to_scoped_workspace(client, db):
     assert response.headers['location'] == '/companies/' + company.company_id
 
 
-def test_company_shell_offers_editable_questions_without_private_bootstrap(client, db):
+def test_company_shell_offers_campaign_settings_without_private_bootstrap(client, db):
     company = batch_service.create_company(db, name='Private company')
     page = client.get('/companies/' + company.company_id).text
-    assert 'Your questions (one per line)' in page
-    assert 'id="campaign-questions"' in page
+    assert 'Review campaign settings' in page
+    assert 'Save and prepare campaign' in page
     assert 'Private company' not in page
     assert 'let state=' not in page
     assert 'fixed KPI' not in page
@@ -58,9 +58,10 @@ def test_company_shell_offers_editable_questions_without_private_bootstrap(clien
 
 def test_company_shell_keeps_excel_import_and_single_call_review(client):
     page = client.get('/companies/example').text
-    assert 'Preview spreadsheet' in page
-    assert 'Review and place one call' in page
-    assert 'Company questionnaire' in page
+    assert 'Import Excel' in page
+    assert 'Preview contacts' in page
+    assert 'Review call' in page
+    assert 'No automatic redial.' in page
 
 
 def test_unknown_company_shell_does_not_disclose_whether_company_exists(client):

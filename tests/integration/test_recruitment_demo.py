@@ -54,6 +54,10 @@ class Provider:
         self.executions = 0
         self.analysis_retries = 0
         self.definition = None
+        self.transcript = {"turns": [{"role": "assistant", "text": "Interested?", "offset_seconds": 0}, {"role": "caller", "text": "Yes, I am interested.", "offset_seconds": 2}]}
+        self.audio = b"RIFFsynthetic-WAVE-audio"
+        self.artifact_status = 200
+        self.artifacts = {}
         self.lose_response = False
         self.reject = False
         self.ttl = 86400
@@ -66,10 +70,15 @@ class Provider:
             return httpx.Response(200, json={"gateways": self.gateways})
         if path == "/v1/provider-capabilities":
             return httpx.Response(200, json={"providers": [{"id": "gemini_live", "voices": ["Kore", "Puck"], "default_voice": "Kore"}], "call_submission": {"idempotency_ttl_seconds": self.ttl}})
+        if path.endswith("/transcript"):
+            return httpx.Response(self.artifact_status, json=self.artifacts.get(path.split('/')[-2], {}).get('transcript', self.transcript))
+        if path.endswith("/audio"):
+            return httpx.Response(self.artifact_status, content=self.artifacts.get(path.split('/')[-2], {}).get('audio', self.audio))
         body = json.loads(request.content) if request.content else {}
         if path == "/v1/assistants":
             assert set(body) == {"name", "definition"}
             self.definition = body["definition"]
+            assert len(self.definition["analysis_instructions"]) <= 4000
             # This assistant uses the platform's inline analysis schema, so it
             # requires no second local extractor or reusable-output resource.
             assert self.definition["analysis_schema"]["additionalProperties"] is False
@@ -87,7 +96,7 @@ class Provider:
             assert body["assistant_id"] == ASSISTANT
             assert body["assistant_version"] == 1
             assert body["retries"] == 0
-            assert body["response_format"] == "text"
+            assert body["response_format"] == "both"
             assert body["webhook"]["secret"] == SECRET
             assert body["consent_evidence"]["method"] == "operator_attestation"
             key = request.headers["Idempotency-Key"]
@@ -180,7 +189,9 @@ def test_public_page_has_no_private_bootstrap_and_api_requires_operator(setup, m
     client, _, _ = setup
     response = client.get("/recruitment")
     assert response.status_code == 200
-    assert "Conversation prompt" in response.text
+    assert "Call history & analysis" in response.text
+    assert "Conversation prompt" not in response.text
+    assert "questionnaire-editor" not in response.text
     assert TOKEN not in response.text and SECRET not in response.text
     assert client.get(BASE + "/campaigns").status_code == 401
     assert client.get(BASE + "/campaigns", headers={"Authorization": "Bearer wrong"}).status_code == 401
@@ -254,6 +265,32 @@ def test_polling_processing_then_completed_and_late_events_do_not_rewind(setup):
     state = client.get(BASE + f"/campaigns/{cid}", headers=AUTH).json()
     assert state["calls"][0]["status"] == "completed"
     assert state["calls"][0]["result_state"] == "ready"
+
+
+@pytest.mark.parametrize("disconnected", [None, "invalid", "2026-01-01T10:00:00", "2999-01-01T10:00:00+00:00", "2026-01-01T10:00:00+00:00"])
+def test_processing_releases_contact_only_after_confirmed_hangup(setup, db, disconnected):
+    client, provider, remote = setup
+    cid, lead = campaign_and_lead(client)
+    _, request_id = dial(client, cid, lead)
+    state = provider.calls["proofcall-recruitment:" + request_id]
+    state.update(status="processing", disconnected_at=disconnected)
+    current = db.get(RecruitmentCall, request_id)
+    service.apply_status(db, current, state, authoritative=False)
+    assert current.active_lead_id is not None
+    value = client.post(BASE + f"/calls/{request_id}/sync", headers=AUTH).json()
+    confirmed = disconnected == "2026-01-01T10:00:00+00:00"
+    assert value["outstanding"] is (not confirmed)
+    assert value["status"] == "processing" and value["result_state"] == "pending"
+    if confirmed:
+        response, second_id = dial(client, cid, lead)
+        assert response.status_code == 202
+        assert second_id != request_id
+        provider.complete(request_id, analysis())
+        service.reconcile(db, remote)
+        db.expire_all()
+        assert db.get(RecruitmentCall, request_id).result_state == "ready"
+        history = client.get(BASE + f"/campaigns/{cid}", headers=AUTH).json()["calls"]
+        assert {c["request_id"] for c in history} == {request_id, second_id}
 
 
 def test_cancellation_is_terminal_and_never_schedules_a_retry(setup):
@@ -495,6 +532,42 @@ def test_custom_greeting_and_language_are_prepared_for_the_exact_revision(setup)
     assert provider.definition['voice'] == 'Puck'
     assert provider.executions == 0
 
+
+def test_dashboard_agent_name_and_single_orientation_are_snapshotted_before_dial(setup, db):
+    client, provider, _ = setup
+    config = client.get(BASE + '/defaults', headers=AUTH).json()['config']
+    config.update(agent_name='ሰላም', training_location='Operator supplied venue',
+                  training_date='2019-03-23', session_one='ከጠዋቱ 4:00', session_two='')
+    saved = client.post(BASE + '/campaigns', json=config, headers=AUTH)
+    assert saved.status_code == 201, saved.text
+    cid = saved.json()['campaign_id']
+    prepared = client.post(BASE + f'/campaigns/{cid}/prepare', headers=AUTH)
+    assert prepared.status_code == 200, prepared.text
+    assert '"ሰላም"' in provider.definition['instructions']
+    assert '{{callback_number}}' in provider.definition['instructions']
+    assert 'under 35' in provider.definition['instructions']
+    assert provider.executions == 0
+    added = client.post(BASE + f'/campaigns/{cid}/leads', headers=AUTH, json={
+        'name': 'ሀና', 'phone_number': '+251900000001',
+        'contact_source': 'Actual operator source', 'contact_permission': True,
+    })
+    response, request_id = dial(client, cid, added.json()['lead_id'])
+    assert response.status_code == 202, response.text
+    sent = provider.bodies['proofcall-recruitment:' + request_id]['variables']
+    assert sent['recipient_name'] == 'ሀና'
+    assert sent['contact_source'] == 'Actual operator source'
+    assert sent['training_location'] == 'Operator supplied venue'
+    assert sent['session_two'] == ''
+    assert db.get(RecruitmentCall, request_id).campaign_snapshot['agent_name'] == 'ሰላም'
+
+
+@pytest.mark.parametrize('name', ['{{name}}', '_____', 'bad\nname'])
+def test_dashboard_rejects_placeholder_agent_names(setup, name):
+    client, provider, _ = setup
+    response = client.post(BASE + '/campaigns', headers=AUTH, json={'agent_name': name})
+    assert response.status_code == 422
+    assert provider.executions == 0
+
 def test_analysis_retry_recovers_saved_completed_call_without_dialing(setup):
     client, provider, _ = setup
     cid, lead = campaign_and_lead(client)
@@ -653,3 +726,378 @@ def test_campaign_archive_schema_upgrade_preserves_existing_rows(engine, monkeyp
     session._upgrade_legacy_sqlite_schema()
     with engine.connect() as connection:
         assert connection.execute(text("SELECT archived FROM recruitment_campaigns WHERE campaign_id='legacy'")).scalar_one() == 0
+
+
+def test_review_verifies_caller_evidence_and_rejects_unsupported_quotes(setup):
+    client, provider, _ = setup
+    cid, lead = campaign_and_lead(client)
+    _, rid = dial(client, cid, lead)
+    provider.complete(rid, analysis(evidence=[
+        {'field': 'interest', 'quote': 'I am interested', 'turn_index': 1},
+        {'field': 'identity_status', 'quote': 'Interested?', 'turn_index': 0},
+        {'field': 'attendance_intent', 'quote': 'Invented quote', 'turn_index': 1},
+    ]))
+    client.post(BASE + f'/calls/{rid}/sync', headers=AUTH)
+    response = client.get(BASE + f'/calls/{rid}/review', headers=AUTH)
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result['transcript']['caller_turns'] == 1
+    assert [e['verified'] for e in result['evidence']] == [True, False, False]
+    assert result['evidence'][0]['offset_seconds'] == 2
+    assert result['evidence'][1]['quote'] == ''
+    assert result['evidence'][2]['turn_index'] is None
+    assert provider.executions == 1
+    assert response.headers['cache-control'] == 'no-store'
+
+
+def test_review_explains_missing_caller_transcription_without_assuming_silence(setup):
+    client, provider, _ = setup
+    cid, lead = campaign_and_lead(client)
+    _, rid = dial(client, cid, lead)
+    provider.transcript['turns'] = provider.transcript['turns'][:1]
+    data = client.get(BASE + f'/calls/{rid}/review', headers=AUTH).json()
+    assert data['transcript']['state'] == 'insufficient'
+    assert 'does not establish silence' in data['analysis_notice']
+    assert provider.executions == 1
+
+
+@pytest.mark.parametrize('suffix', ['review', 'transcript', 'audio'])
+def test_artifacts_require_authentication(setup, suffix):
+    client, _, _ = setup
+    assert client.get(BASE + '/calls/fake/' + suffix).status_code == 401
+
+
+def test_audio_range_download_and_transcript_exports(setup):
+    client, provider, _ = setup
+    cid, lead = campaign_and_lead(client)
+    _, rid = dial(client, cid, lead)
+    root = BASE + f'/calls/{rid}'
+    full = client.get(root + '/audio?download=true', headers=AUTH)
+    assert full.content == provider.audio
+    assert full.headers['content-disposition'].startswith('attachment;')
+    response = client.get(root + '/audio', headers={**AUTH, 'Range': 'bytes=4-8'})
+    assert response.status_code == 206 and response.content == provider.audio[4:9]
+    assert response.headers['content-range'] == f'bytes 4-8/{len(provider.audio)}'
+    response = client.get(root + '/audio', headers={**AUTH, 'Range': 'bytes=-4'})
+    assert response.content == provider.audio[-4:]
+    for bad in ('bytes=99999-', 'bytes=9-2', 'bytes=-0', 'bytes=0-1,3-4', 'bytes='+'9'*101+'-'):
+        assert client.get(root + '/audio', headers={**AUTH, 'Range': bad}).status_code == 416
+    text = client.get(root + '/transcript?format=txt', headers=AUTH)
+    assert 'Caller' in text.text and 'Yes, I am interested.' in text.text
+    assert client.get(root + '/transcript', headers=AUTH).json()['turns'][1]['role'] == 'caller'
+    assert client.get(root + '/transcript?format=html', headers=AUTH).status_code == 400
+
+
+def test_missing_artifacts_and_provider_errors_are_distinct(setup):
+    client, provider, _ = setup
+    cid, lead = campaign_and_lead(client)
+    _, rid = dial(client, cid, lead)
+    root = BASE + f'/calls/{rid}'
+    provider.artifact_status = 404
+    assert client.get(root + '/review', headers=AUTH).json()['transcript']['state'] == 'unavailable'
+    assert client.get(root + '/audio', headers=AUTH).status_code == 404
+    provider.artifact_status = 503
+    assert client.get(root + '/review', headers=AUTH).json()['transcript']['state'] == 'error'
+    assert client.get(root + '/audio', headers=AUTH).status_code == 502
+
+
+def test_export_safely_encodes_spreadsheet_formulas(setup, db):
+    import csv
+    import io
+    client, _, _ = setup
+    cid, lead = campaign_and_lead(client)
+    row = db.get(RecruitmentLead, lead)
+    row.name = '=HYPERLINK("https://untrusted.test")'
+    db.commit()
+    dial(client, cid, lead)
+    response = client.get(BASE + f'/campaigns/{cid}/export', headers=AUTH)
+    rows = list(csv.reader(io.StringIO(response.text.lstrip('\ufeff'))))
+    assert rows[1][0].startswith("'=") and rows[1][1].startswith("'+")
+    assert response.headers['cache-control'] == 'no-store'
+
+
+def test_artifacts_cannot_be_read_through_another_company_scope(setup, db):
+    from app.models.employer import Employer
+    client, _, _ = setup
+    cid, lead = campaign_and_lead(client)
+    _, rid = dial(client, cid, lead)
+    db.add(Employer(company_id='co_other', name='Other'))
+    db.commit()
+    for suffix in ('review', 'audio', 'transcript'):
+        assert client.get(f'/api/workspaces/co_other/recruitment/calls/{rid}/{suffix}', headers=AUTH).status_code == 404
+    assert client.get(f'/api/workspaces/co_other/recruitment/campaigns/{cid}/export', headers=AUTH).status_code == 404
+
+
+def test_new_analysis_schema_is_inline_and_legacy_results_remain_valid(setup):
+    from app.schemas.recruitment import RecruitmentConfig, RecruitmentOutcome, assistant_payload
+    schema = assistant_payload(RecruitmentConfig())['definition']['analysis_schema']
+    assert '$ref' not in json.dumps(schema) and '$defs' not in schema
+    assert schema['properties']['evidence']['items']['properties']['turn_index']['type'] == 'integer'
+    assert RecruitmentOutcome.model_validate(analysis()).evidence == []
+
+
+def test_legacy_prepared_campaign_keeps_original_variable_contract(setup, db):
+    from app.models.recruitment import RecruitmentCampaign
+    client, provider, _ = setup
+    cid, lead = campaign_and_lead(client)
+    campaign = db.get(RecruitmentCampaign, cid)
+    campaign.config = {k:v for k,v in campaign.config.items() if k != 'callback_number'}
+    db.commit()
+    response, rid = dial(client, cid, lead)
+    assert response.status_code == 202
+    assert 'callback_number' not in provider.bodies['proofcall-recruitment:'+rid]['variables']
+
+
+def test_contact_edits_preserve_past_call_context_and_opt_out(setup, db):
+    client, provider, _ = setup
+    cid, lead = campaign_and_lead(client)
+    _, rid = dial(client, cid, lead)
+    provider.complete(rid, analysis(do_not_contact=True, outcome='stop_requested'))
+    client.post(BASE + f'/calls/{rid}/sync', headers=AUTH)
+    original = db.get(RecruitmentLead, lead)
+    payload = {'name': 'Corrected name', 'phone_number': original.phone_number,
+               'contact_source': 'Corrected actual source', 'contact_permission': True}
+    response = client.put(BASE + f'/campaigns/{cid}/leads/{lead}', headers=AUTH, json=payload)
+    assert response.status_code == 200
+    db.refresh(original)
+    assert original.name == 'Corrected name' and original.do_not_contact
+    view = client.get(BASE + f'/campaigns/{cid}', headers=AUTH).json()['calls'][0]
+    assert view['contact_name'] == 'Demo contact' and view['contact_source'] == 'Consented test list'
+    assert client.put(BASE + f'/campaigns/{cid}/leads/{lead}', headers=AUTH,
+                      json={**payload, 'phone_number': '+251900000099'}).status_code == 400
+    assert dial(client, cid, lead)[0].status_code == 409
+
+
+def test_contact_cannot_be_edited_while_submission_is_outstanding(setup):
+    client, _, _ = setup
+    cid, lead = campaign_and_lead(client)
+    dial(client, cid, lead)
+    response = client.put(BASE + f'/campaigns/{cid}/leads/{lead}', headers=AUTH, json={
+        'name':'Changed', 'phone_number':'+251900000001', 'contact_source':'Actual source', 'contact_permission':True})
+    assert response.status_code == 409
+
+
+def test_preparation_uses_evidence_based_analysis_contract(setup):
+    from app.schemas.recruitment import RECRUITMENT_ANALYSIS_INSTRUCTIONS
+    client, provider, _ = setup
+    campaign_and_lead(client)
+    assert provider.definition['analysis_instructions'] == RECRUITMENT_ANALYSIS_INSTRUCTIONS
+    assert provider.definition['metadata']['analysis_contract'] == 'recruitment-analysis-v4'
+    assert len(provider.definition['analysis_instructions']) <= 4000
+    assert provider.executions == 0
+
+
+def test_fallback_recognition_warning_survives_review_and_exports(setup):
+    client, provider, _ = setup
+    cid, lead = campaign_and_lead(client)
+    _, rid = dial(client, cid, lead)
+    provider.transcript['caller_transcript_source'] = 'conversation_fallback'
+    root = BASE + '/calls/' + rid
+    review = client.get(root + '/review', headers=AUTH).json()
+    assert review['transcript']['source'] == 'conversation_fallback'
+    assert 'incorrect words or languages' in review['analysis_notice']
+    assert review['transcript']['warning'] in client.get(root + '/transcript?format=txt', headers=AUTH).text
+    provider.transcript['caller_transcript_source'] = 'gemini_transcribe_postcall'
+    assert client.get(root + '/review', headers=AUTH).json()['transcript']['warning'] == ''
+    provider.transcript['reprocessed_from_saved_audio'] = True
+    reviewed = client.get(root + '/review', headers=AUTH).json()
+    assert 'reprocessed' in reviewed['analysis_notice']
+    assert reviewed['transcript']['review_note'] in client.get(root + '/transcript?format=txt', headers=AUTH).text
+
+
+def test_prepared_schedule_has_deterministic_ethiopian_wording_and_both_sessions(setup):
+    from app.schemas.recruitment import RecruitmentConfig, assistant_payload
+    config = RecruitmentConfig(training_date='2026-12-15', session_one='08:30 morning', session_two='13:30 afternoon', clock_convention='24h')
+    definition = assistant_payload(config)['definition']
+    assert 'ታኅሣሥ 6፣ 2019 ዓ.ም.' in definition['instructions']
+    assert 'ከጠዋቱ ሁለት ሰዓት ከሰላሳ ደቂቃ' in definition['instructions'] and 'ከቀኑ ሰባት ሰዓት ከሰላሳ ደቂቃ' in definition['instructions']
+    assert 'You speak ONLY the assistant' in definition['instructions']
+    assert 'Never ask which time is convenient' in definition['instructions']
+    assert "WAIT for a NEW caller reply" in definition['instructions']
+    assert "Do not include a farewell" in definition['instructions']
+    assert "Only when the caller clearly says there are no" in definition['instructions']
+    assert "Speak slowly and clearly" in definition['instructions']
+    assert "immediately call end_call" not in definition['instructions']
+
+
+def test_review_repairs_only_unique_exact_caller_quote_references(setup):
+    client, provider, _ = setup
+    cid, lead = campaign_and_lead(client)
+    _, rid = dial(client, cid, lead)
+    provider.complete(rid, analysis(evidence=[{'field': 'interest', 'quote': 'I am interested', 'turn_index': 0}]))
+    client.post(BASE + f'/calls/{rid}/sync', headers=AUTH)
+    root = BASE + f'/calls/{rid}/review'
+    entry = client.get(root, headers=AUTH).json()['evidence'][0]
+    assert entry['verified'] and entry['anchor_repaired'] and entry['turn_index'] == 1
+    provider.transcript['turns'].append({'role': 'caller', 'text': 'I am interested', 'offset_seconds': 5})
+    entry = client.get(root, headers=AUTH).json()['evidence'][0]
+    assert not entry['verified'] and not entry['anchor_repaired']
+
+
+def test_fallback_recognition_analysis_requires_review_without_losing_findings(setup):
+    client, provider, _ = setup
+    cid, lead = campaign_and_lead(client)
+    _, rid = dial(client, cid, lead)
+    provider.complete(rid, analysis())
+    call = provider.calls['proofcall-recruitment:' + rid]
+    call['result']['transcript'] = {'caller_transcript_source': 'conversation_fallback', 'turns': provider.transcript['turns']}
+    response = client.post(BASE + f'/calls/{rid}/sync', headers=AUTH)
+    assert response.status_code == 200
+    value = response.json()
+    assert value['result_state'] == 'needs_review' and value['result']['interest'] == 'yes'
+    assert not value['outstanding']
+
+
+def test_real_provider_quality_metadata_requires_review_without_inline_transcript(setup):
+    client, provider, _ = setup
+    cid, lead = campaign_and_lead(client)
+    _, rid = dial(client, cid, lead)
+    provider.complete(rid, analysis())
+    call = provider.calls['proofcall-recruitment:' + rid]
+    call['result']['transcript_quality'] = {'caller_transcript_source': 'conversation_fallback'}
+    response = client.post(BASE + f'/calls/{rid}/sync', headers=AUTH)
+    assert response.status_code == 200
+    value = response.json()
+    assert value['result_state'] == 'needs_review' and value['result']['interest'] == 'yes'
+    assert not value['outstanding']
+
+
+def test_call_schedule_converts_without_changing_the_canonical_campaign_date(setup):
+    from app.schemas.recruitment import RecruitmentConfig
+    from app.services.recruitment_service import variables
+    config = RecruitmentConfig(training_date='2026-12-15', session_one='08:30 morning', session_two='13:30 afternoon', clock_convention='24h')
+    first = variables(config)
+    assert first['training_date'] == 'ታኅሣሥ 6፣ 2019 ዓ.ም.'
+    assert first['clock_convention'] == 'ethiopian'
+    assert 'ሁለት' in first['session_one'] and 'ሰባት' in first['session_two']
+    assert config.training_date == '2026-12-15'
+    local = config.model_copy(update={k: first[k] for k in ('clock_convention','session_one','session_two')})
+    assert variables(local) == first
+
+
+def test_repeat_calls_keep_independent_history_results_and_artifacts(setup, db):
+    client, provider, _ = setup
+    cid, lead = campaign_and_lead(client)
+    saved = []
+    for index in range(2):
+        response, rid = dial(client, cid, lead)
+        assert response.status_code == 202
+        provider_id = response.json()['provider_call_id']
+        caption = f'Caller response in call {index + 1}'
+        audio = f'RIFF-separate-call-{index + 1}'.encode()
+        provider.artifacts[provider_id] = {
+            'transcript': {'turns': [{'role': 'caller', 'text': caption, 'offset_seconds': 0}]},
+            'audio': audio,
+        }
+        provider.complete(rid, analysis(summary=f'Summary for call {index + 1}'))
+        assert client.post(BASE + f'/calls/{rid}/sync', headers=AUTH).status_code == 200
+        saved.append((rid, provider_id, caption, audio))
+
+    calls = client.get(BASE + f'/campaigns/{cid}', headers=AUTH).json()['calls']
+    assert len(calls) == 2
+    assert len({c['request_id'] for c in calls}) == 2
+    assert len({c['provider_call_id'] for c in calls}) == 2
+    assert len({c['phone_number'] for c in calls}) == 1
+    assert all(not c['outstanding'] for c in calls)
+    for index, (rid, provider_id, caption, audio) in enumerate(saved):
+        root = BASE + f'/calls/{rid}'
+        review = client.get(root + '/review', headers=AUTH).json()
+        assert review['call']['provider_call_id'] == provider_id
+        assert review['call']['result']['summary'] == f'Summary for call {index + 1}'
+        assert review['transcript']['turns'][0]['text'] == caption
+        download = client.get(root + '/audio?download=true', headers=AUTH)
+        assert download.content == audio
+        assert f'conversation-{rid}.wav' in download.headers['content-disposition']
+        for format in ('json', 'txt'):
+            download = client.get(root + '/transcript?format=' + format, headers=AUTH)
+            assert caption in download.text
+            assert f'transcript-{rid}.{format}' in download.headers['content-disposition']
+    # Retrying a previous submission is idempotent, never a replacement or third call.
+    replay, _ = dial(client, cid, lead, saved[0][0])
+    assert replay.json()['provider_call_id'] == saved[0][1]
+    assert provider.executions == 2
+    assert len(client.get(BASE + f'/campaigns/{cid}', headers=AUTH).json()['calls']) == 2
+
+
+def test_native_ethiopian_schedule_persists_and_reaches_provider_without_hour_conversion(setup, db):
+    client, provider, _ = setup
+    config = client.get(BASE + '/defaults', headers=AUTH).json()['config']
+    assert config['training_calendar'] == 'ethiopian'
+    config.update(training_date='2019-13-06', session_one='ከጠዋቱ 2:30', session_two='ከቀኑ 7:30')
+    response = client.post(BASE + '/campaigns', headers=AUTH, json=config)
+    assert response.status_code == 201, response.text
+    cid = response.json()['campaign_id']
+    assert response.json()['config']['training_date'] == '2019-13-06'
+    assert client.post(BASE + f'/campaigns/{cid}/prepare', headers=AUTH).status_code == 200
+    assert 'ጳጉሜን 6፣ 2019 ዓ.ም.' in provider.definition['instructions']
+    contact = client.post(BASE + f'/campaigns/{cid}/leads', headers=AUTH, json={
+        'name':'Recipient', 'phone_number':'+251900000001', 'contact_source':'Actual source', 'contact_permission':True})
+    response, rid = dial(client, cid, contact.json()['lead_id'])
+    assert response.status_code == 202
+    sent = provider.bodies['proofcall-recruitment:' + rid]['variables']
+    assert sent['training_date'] == 'ጳጉሜን 6፣ 2019 ዓ.ም.'
+    assert sent['session_one'] == 'ከጠዋቱ 2:30'
+    assert sent['session_two'] == 'ከቀኑ 7:30'
+    assert db.get(RecruitmentCall, rid).campaign_snapshot['training_calendar'] == 'ethiopian'
+
+
+def test_recognition_uncertainty_is_visible_and_never_marked_ready(setup):
+    client, provider, _ = setup
+    cid, lead = campaign_and_lead(client)
+    _, rid = dial(client, cid, lead)
+    provider.complete(rid, analysis('incomplete', interest='unknown', recognition_uncertainties=['The caller wording is unclear.']))
+    call = client.post(BASE + f'/calls/{rid}/sync', headers=AUTH).json()
+    assert call['result_state'] == 'needs_review'
+    assert call['result']['interest'] == 'unknown'
+    assert call['result']['recognition_uncertainties']
+    assert 'uncertain' in call['error']
+
+
+def test_review_does_not_mislabel_legacy_lifecycle_duration_as_connected_duration(setup):
+    client, provider, _ = setup
+    cid, lead = campaign_and_lead(client)
+    _, rid = dial(client, cid, lead)
+    state=provider.calls['proofcall-recruitment:' + rid]
+    state['duration_seconds']=83.5
+    root=BASE+f'/calls/{rid}/review'
+    assert client.get(root, headers=AUTH).json()['timing']['connected_seconds'] is None
+    state.update(duration_seconds=60.3,duration_measurement='measured',request_lifecycle_seconds=83.5,processing_seconds=9.2)
+    timing=client.get(root, headers=AUTH).json()['timing']
+    assert timing == {'connected_seconds':60.3,'request_lifecycle_seconds':83.5,'processing_seconds':9.2}
+
+
+def test_callback_speech_preserves_pairs_zeros_and_international_digits():
+    from app.schemas.recruitment import callback_pronunciation
+    result = callback_pronunciation('0901591903')
+    assert result['groups'] == ['09', '01', '59', '19', '03']
+    assert result['amharic'] == 'ዜሮ ዘጠኝ፣ ዜሮ አንድ፣ ሃምሳ ዘጠኝ፣ አሥራ ዘጠኝ፣ ዜሮ ሦስት'
+    for number in ('0010206099007', '+251901591903', '0901591903'):
+        spoken = callback_pronunciation(number)
+        assert ''.join(spoken['groups']) == number.removeprefix('+')
+        assert all(len(group) == 2 for group in spoken['groups'][:-1])
+        assert bool(spoken['amharic'].startswith('ፕላስ')) == number.startswith('+')
+
+
+def test_voice_transport_failure_cannot_appear_as_confirmed_task_completion(setup):
+    client, provider, _ = setup
+    cid, lead = campaign_and_lead(client)
+    _, rid = dial(client, cid, lead)
+    provider.complete(rid, analysis())
+    provider.calls['proofcall-recruitment:' + rid]['result']['transcript_quality'] = {
+        'caller_transcript_source': 'gemini_transcribe_postcall',
+        'call_failure_reason': 'audio_transport_failed',
+    }
+    result = client.post(BASE + f'/calls/{rid}/sync', headers=AUTH).json()
+    assert result['result_state'] == 'needs_review'
+    assert 'transport failure' in result['error']
+
+
+def test_new_contract_contradictory_outcome_cannot_become_ready(setup):
+    client, provider, _ = setup
+    cid, lead = campaign_and_lead(client)
+    _, rid = dial(client, cid, lead)
+    provider.complete(rid, analysis('not_interested', interest='yes', identity_status='confirmed',
+                                  invitation_status='offered', recognition_uncertainties=[]))
+    result = client.post(BASE + f'/calls/{rid}/sync', headers=AUTH).json()
+    assert result['result_state'] == 'needs_review'
+    assert result['result'] is None
