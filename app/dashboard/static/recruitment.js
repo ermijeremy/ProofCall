@@ -46,7 +46,7 @@
   const UI = window.RecruitmentUI;
   const intentions = new Map();
   let selectedPool = "", selectedDevice = "", confirmedSelection = null, activeCalls = [];
-  let scheduleConsole = null, intelligenceConsole = null;
+  let scheduleConsole = null, intelligenceConsole = null, trainingConsole = null;
   let connectionSequence = 0;
   let workspaceEpoch = 0;
   let editingLead = "";
@@ -124,7 +124,9 @@
       ...(current?.config || defaults?.config || {}),
       ...Object.fromEntries(fields.map((k) => [k, form.elements[k].value])),
     };
-    result.purpose = "recruitment";
+    result.purpose = form.elements.purpose.value;
+    result.training_start_date_iso = form.elements.training_start_date_iso.value;
+    result.training_day_period_confirmed = form.elements.training_day_period_confirmed.checked;
     result.company_name = "BeSingularity";
     result.questions = [];
     result.prompt = defaults.config.prompt;
@@ -134,6 +136,8 @@
   }
   function dirty() {
     if (!current || !$("ethiopian-date").validity.valid) return true;
+    if (current.config.purpose === "post_orientation_sales_training")
+      return form.elements.training_start_date_iso.value !== (current.config.training_start_date_iso || "") || form.elements.training_day_period_confirmed.checked !== !!current.config.training_day_period_confirmed || ["name","callback_number","voice"].some(k=>form.elements[k].value !== String(current.config[k] || ""));
     if (current.config.purpose !== "recruitment") return false;
     return fields.some(
       (k) =>
@@ -181,8 +185,8 @@
     view = next;
     window.scrollTo(0, 0);
     if (next === "schedules") $("scheduled-panel").open = true;
-    $("current-view-label").textContent = {desk:"Call desk", schedules:"Schedules", history:"Call history", settings:"Campaign settings",overview:"Overview",candidates:"Candidates & review",followups:"Follow-ups"}[next] || next;
-    for (const name of ["desk", "schedules", "history", "settings", "overview", "candidates", "followups"])
+    $("current-view-label").textContent = {desk:"Call desk", schedules:"Schedules", history:"Call history", settings:"Campaign settings",overview:"Overview",candidates:"Candidates & review",followups:"Follow-ups","training-intelligence":"Training intelligence"}[next] || next;
+    for (const name of ["desk", "schedules", "history", "settings", "overview", "candidates", "followups", "training-intelligence"])
       $("view-" + name).hidden = name !== next;
     document.querySelectorAll("[data-view]").forEach((n) => {
       n.classList.toggle("active", n.dataset.view === next);
@@ -191,8 +195,21 @@
     });
     if (next === "history" && selectedCall) loadReview();
     intelligenceConsole?.refresh();
+    trainingConsole?.refresh();
+  }
+  function trainingSettings() {
+    const training = form.elements.purpose.value === "post_orientation_sales_training";
+    $("post-orientation-settings").hidden = !training;
+    const old = form.querySelector(".orientation-section"); if (old) old.hidden = training;
+    form.elements.training_start_date_iso.required = training;
+    for (const key of ["training_location","training_date","session_one"])
+      form.elements[key].required = !training;
   }
   function edit(config) {
+    form.elements.purpose.value = config.purpose === "post_orientation_sales_training" ? config.purpose : "recruitment";
+    form.elements.training_start_date_iso.value = config.training_start_date_iso || "";
+    form.elements.training_day_period_confirmed.checked = !!config.training_day_period_confirmed;
+    trainingSettings();
     for (const key of fields)
       form.elements[key].value = config[key] ?? defaults.config[key] ?? "";
     form.elements.training_date.value =
@@ -243,6 +260,12 @@
     select.value = selectedValue;
   }
   function controls() {
+    trainingSettings();
+    const trainingCampaign = current?.config.purpose === "post_orientation_sales_training";
+    for (const item of document.querySelectorAll('[data-view="overview"],[data-view="candidates"],[data-view="followups"]')) item.hidden = trainingCampaign;
+    if (trainingCampaign && ["overview","candidates","followups"].includes(view)) setView("desk");
+    document.querySelector('[data-view="training-intelligence"]').hidden = !trainingCampaign;
+    if (!trainingCampaign && view === "training-intelligence") setView("desk");
     const reason = callBlock();
     $("demo-call").disabled = !!reason;
     $("demo-call-reason").textContent =
@@ -251,6 +274,7 @@
     $("save-prepare").disabled =
       busy || current?.config.purpose === "questionnaire";
     for (const el of form.querySelectorAll("input,select")) el.disabled = busy;
+    form.elements.purpose.disabled = busy || !!current;
     for (const el of document.querySelectorAll("dialog input,dialog button"))
       el.disabled = busy;
     $("caller-pool").disabled = busy || $("call-dialog").open;
@@ -261,7 +285,7 @@
     $("demo-campaign").disabled = busy;
     for (const id of ["open-add", "open-import", "export-results"])
       $(id).disabled =
-        busy || !current || current.config.purpose !== "recruitment";
+        busy || !current || !["recruitment","post_orientation_sales_training"].includes(current.config.purpose);
     $("legacy-notice").hidden = current?.config.purpose !== "questionnaire";
     $("settings-state").textContent = current
       ? dirty()
@@ -734,6 +758,7 @@
     controls();
     await refreshActiveCalls();
     await intelligenceConsole?.refresh();
+    trainingConsole?.refresh();
     try { await scheduleConsole?.refresh(); }
     catch { $("schedule-worker-status").textContent = "Schedule status could not refresh. Check the connection and reload."; }
   }
@@ -848,7 +873,7 @@
       );
     if (data.analysis_notice)
       text(target, "p", data.analysis_notice, "callout");
-    button(target,"Verify recruitment findings",async()=>{ await intelligenceConsole.review(call.request_id); });
+    if (call.purpose === "recruitment") button(target,"Verify recruitment findings",async()=>{ await intelligenceConsole.review(call.request_id); });
     text(target,'p','Provider analysis · evidence verification: '+C.label(data.intelligence_state||'pending'),'small muted');
     const result = data.verified_findings ? {...call.result,...data.verified_findings,outcome:data.verified_outcome} : call.result;
     if (
@@ -861,8 +886,15 @@
       const box = text(target, "div", "", "summary-box");
       text(box, "h3", C.label(result.outcome));
       text(box, "p", result.summary || "No verified summary is available yet.");
+      if (call.purpose === "post_orientation_sales_training")
+        for (const [key,title] of [["questions_asked","Caller questions"],["unresolved_questions","Unverified or unavailable facts"]])
+          if (result[key]?.length) { text(box,"h4",title); const list=text(box,"ul",""); result[key].forEach(q=>text(list,"li",q)); }
       const grid = text(target, "div", "", "finding-grid");
-      const labels = [
+      const labels = call.purpose === "post_orientation_sales_training" ? [
+        ["identity_status","Identity"],["permission_status","Permission"],["orientation_attendance","Previous BeSingularity orientation"],
+        ["training_invitation_status","Training invitation delivery"],["attendance_availability","Volunteered availability"],
+        ["training_declined","Training declined"],["callback_request","Callback request"],["do_not_contact","Permanent opt-out"]
+      ] : [
         ["identity_status", "Identity"],
         ["interest", "Interest in sales"],
         ["invitation_status", "Invitation mentioned"],
@@ -1228,6 +1260,9 @@
     context:()=>({campaign:current,view,navigate:setView,devices:connection?.devices||[]}),
     openCallback:task=>scheduleConsole.openCallback(task),
     openCall:async requestId=>{selectedCall=requestId;$("history-search").value="";renderCalls(true);setView("history");await loadReview();}});
+  trainingConsole = window.createTrainingIntelligence({api,action,notice,download,
+    context:()=>({campaign:current,view}),
+    openCall:async requestId=>{selectedCall=requestId;$("history-search").value="";renderCalls(true);setView("history");await loadReview();}});
   $("demo-refresh-connection").onclick = refreshConnection;
   $("caller-pool").onchange = () => {
     selectedPool = $("caller-pool").value; selectedDevice = "";
@@ -1461,7 +1496,8 @@
     const saved =
       campaigns.find(
         (c) => c.config.purpose === "recruitment" && c.assistant_id,
-      ) || campaigns.find((c) => c.config.purpose === "recruitment");
+      ) || campaigns.find((c) => c.config.purpose === "recruitment") ||
+      campaigns.find(c=>c.config.purpose==="post_orientation_sales_training") || campaigns[0];
     if (saved) {
       current = { campaign_id: saved.campaign_id, config: saved.config };
       $("demo-campaign").value = saved.campaign_id;

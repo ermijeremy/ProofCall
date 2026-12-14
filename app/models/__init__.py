@@ -33,3 +33,4 @@ __all__ = [
 ]
 
 from app.models import recruitment_intelligence  # register additive intelligence tables
+from app.models import training_intelligence  # additive, campaign-specific analysis tables

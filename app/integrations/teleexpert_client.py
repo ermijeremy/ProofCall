@@ -151,6 +151,10 @@ class TeleExpertClient:
     def retry_analysis(self, call_id: str) -> dict[str, Any]:
         return self._request("POST", f"/v1/calls/{call_id}/analysis/retry", json={}, retry_post=False)
 
+    def reprocess_training_analysis(self, call_id: str, *, retranscribe: bool=False) -> dict[str, Any]:
+        part='transcript'if retranscribe else 'analysis'
+        return self._request('POST',f'/v1/calls/{call_id}/{part}/reprocess-training',json={},retry_post=False,timeout=240)
+
     def reconcile_dial(self, call_id: str) -> dict[str, Any]:
         return self._request('POST',f'/v1/calls/{call_id}/reconcile-dial',
             json={'observed_gateway_idle':True,'acknowledge_unknown_outcome':True},retry_post=False)

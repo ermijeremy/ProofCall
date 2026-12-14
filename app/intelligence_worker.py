@@ -10,6 +10,8 @@ from app.services.recruitment_intelligence import backfill, process_jobs, reconc
 def main():
     logging.basicConfig(level=logging.INFO)
     init_db()
+    from app.intelligence.engine import try_register_default_engine
+    try_register_default_engine()
     with SessionLocal() as db: backfill(db)
     stopped=Event()
     for sig in (signal.SIGTERM,signal.SIGINT): signal.signal(sig,lambda *_:stopped.set())
@@ -33,6 +35,12 @@ def main():
                             try: calls.sync_call(db,current.request_id,client)
                             except Exception: db.rollback()
                     count=process_jobs(db,client)
+                    from app.services.training_intelligence import process_jobs as process_training
+                    count+=process_training(db,client)
+                    from app.services.training_intelligence import process_summaries
+                    process_summaries(db)
+                    from app.services.training_intelligence import check_retention
+                    check_retention(db,client)
                     reconcile_followups(db)
                     if count: logging.info('Processed %s recruitment analysis job(s)',count)
                 finally: client.http_client.close()

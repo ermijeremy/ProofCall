@@ -31,6 +31,8 @@ def init_db() -> None:
     from app import models  # noqa: F401
 
     Base.metadata.create_all(bind=engine)
+    from app.db.training_migrations import upgrade_training_sqlite_schema
+    upgrade_training_sqlite_schema(engine)
     _upgrade_legacy_sqlite_schema()
 
 

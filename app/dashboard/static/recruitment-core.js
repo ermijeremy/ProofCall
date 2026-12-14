@@ -143,6 +143,11 @@
   function warnings(config) {
     if (!config) return [];
     const out = [];
+    if (config.purpose === "post_orientation_sales_training") {
+      if (!config.training_start_date_iso) out.push("Set the actual training start date.");
+      if (!config.training_day_period_confirmed) out.push("Confirm 3:00 Ethiopian daytime = 09:00 EAT.");
+      return out;
+    }
     try {
       if (pastOrientation(config))
         out.push(
@@ -168,7 +173,7 @@
     if (busy) return "Finishing the current action…";
     if (!campaign)
       return "Set up and prepare your campaign in Campaign settings.";
-    if (campaign.config.purpose !== "recruitment")
+    if (!["recruitment", "post_orientation_sales_training"].includes(campaign.config.purpose))
       return "Select a recruitment campaign in Campaign settings.";
     if (campaign.archived) return "Select an active campaign.";
     if (dirty)

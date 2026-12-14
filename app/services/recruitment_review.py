@@ -56,7 +56,7 @@ def transcript(current, client):
         if not isinstance(offset, (float, int)) or isinstance(offset, bool) or not math.isfinite(offset) or offset < 0:
             offset = None
         clean.append({"index": index, "role": turn["role"], "text": turn["text"], "offset_seconds": offset})
-        for key in ('original_live_text','text_source','timestamp_source','utterance_id','model','status','alignment_method'):
+        for key in ('original_live_text','text_source','timestamp_source','utterance_id','response_id','model','status','alignment_method'):
             value=turn.get(key)
             if isinstance(value,str) and len(value)<=20000:clean[-1][key]=value
         for key in ('end_offset_seconds','received_offset_seconds','audio_lag_ms'):
@@ -141,7 +141,7 @@ def review(db, request_id, client):
         turn = text["turns"][index] if type(index) is int and 0 <= index < len(text["turns"]) else None
         quote = entry.get("quote", "")
         valid_quote = isinstance(quote, str) and bool(quote.strip())
-        role = 'assistant' if entry.get('field')=='invitation_status' else 'caller'
+        role = entry.get('speaker') if current.campaign_snapshot.get('purpose') == 'post_orientation_sales_training' else ('assistant' if entry.get('field')=='invitation_status' else 'caller')
         verified = bool(turn and turn["role"] == role and valid_quote and quote in turn["text"])
         # Repair only a unique exact caller match, never a paraphrase or a
         # repeated acknowledgement that could belong to several turns.
@@ -172,7 +172,7 @@ def review(db, request_id, client):
                         'preparation_stage':provider.get('preparation_stage',''),
                         'carrier_resolution':provider.get('carrier_resolution','')},
             "verified_findings":verified,"verified_outcome":pitch_outcome(verified) if verified else None,
-            "invitation_delivery":call_delivery(db,current.request_id),
+            "invitation_delivery":({"completed":"complete"}.get(outcome.get("training_invitation_status"),outcome.get("training_invitation_status","unknown")) if current.campaign_snapshot.get("purpose") == "post_orientation_sales_training" else call_delivery(db,current.request_id)),
             "intelligence_state":head.state if head else 'pending',"call": service.call_view(current), "timing": timing, "transcript": text, "evidence": evidence, "conversation_checks": checks,
             "analysis_notice": text["message"] if text["state"] == "insufficient" else " ".join(filter(None, [text.get("warning", ""), text.get("review_note", "")])),
             "timestamp_note": "Transcript offsets locate turns approximately; they are not word alignment or receiving-side latency measurements."}
@@ -188,6 +188,13 @@ def export_csv(db, campaign_id):
     contacts = {x["lead_id"]: x for x in workspace["leads"]}
     output = io.StringIO(newline="")
     writer = csv.writer(output)
+    if workspace['campaign']['config'].get('purpose') == 'post_orientation_sales_training':
+        fields = ['identity_status','permission_status','orientation_attendance','training_invitation_status','attendance_availability','training_declined','callback_request','do_not_contact','outcome','summary']
+        writer.writerow(['Contact','Phone','Called at (UTC)','Call status','Analysis status'] + fields)
+        for item in workspace['calls']:
+            result = item['result'] or {}
+            writer.writerow([safe_cell(x) for x in [item['contact_name'],item['phone_number'],item['created_at'],item['status'],item['result_state']] + [result.get(k,'unknown') for k in fields]])
+        return output.getvalue()
     writer.writerow(["Contact", "Phone", "Called at (UTC)", "Call status", "Analysis status", "Outcome", "Interest",
                      "Invitation mentioned", "Callback requested", "Do not contact", "Summary"])
     for call in workspace["calls"]:

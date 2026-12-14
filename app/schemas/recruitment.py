@@ -24,7 +24,9 @@ class RecruitmentConfig(BaseModel):
     name: str = Field(default="BeSingularity recruitment", min_length=1, max_length=200)
     company_name: str = Field(default="BeSingularity", min_length=1, max_length=255)
     agent_name: str = Field(default="", max_length=300)
-    purpose: Literal["recruitment", "questionnaire"] = "recruitment"
+    purpose: Literal["recruitment", "questionnaire", "post_orientation_sales_training"] = "recruitment"
+    training_start_date_iso: str = Field(default="", max_length=10)
+    training_day_period_confirmed: StrictBool = False
     questions: list[str] = Field(default_factory=list, max_length=20)
     training_location: str = Field(default="Training room, Addis Ababa (sample)", min_length=1, max_length=500)
     training_calendar: Literal["ethiopian", "gregorian"] = "ethiopian"
@@ -212,6 +214,9 @@ class QuestionnaireOutcome(BaseModel):
 
 
 def validate_campaign_result(config: RecruitmentConfig, value):
+    if config.purpose == "post_orientation_sales_training":
+        from app.schemas.training import TrainingResult
+        return TrainingResult.model_validate(value)
     if config.purpose != 'questionnaire':
         if isinstance(value, dict) and 'work_preference' not in value:
             from app.schemas.recruitment_intelligence import PitchResult
@@ -248,6 +253,9 @@ def callback_pronunciation(number: str) -> dict:
 
 
 def assistant_payload(config: RecruitmentConfig) -> dict:
+    if config.purpose == "post_orientation_sales_training":
+        from app.schemas.training import payload
+        return payload(config)
     from app.schemas.recruitment_intelligence import PitchResult
     schema = PitchResult.model_json_schema()
     # TeleExpert supports a bounded JSON Schema subset; Pydantic's titles and

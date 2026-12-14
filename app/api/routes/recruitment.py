@@ -459,3 +459,79 @@ def intelligence_refresh_artifacts(request_id: str,db: Session=Depends(get_db)):
 @router.get('/campaigns/{campaign_id}/intelligence/follow-ups/{task_id}/history')
 def intelligence_followup_history(campaign_id: str,task_id: str,db: Session=Depends(get_db)):
     return operation(intelligence.followup_history,db,campaign_id,task_id)
+
+# Training intelligence inherits workspace ownership, session/CSRF and no-store.
+from datetime import datetime, timezone
+from typing import Literal
+from app.services import training_intelligence as training_reports
+
+
+def training_filters(start: datetime|None=None,end: datetime|None=None,outcome:str='',device:str='',source:str='',processing:str='',needs_review:bool=False,
+        identity:Literal['','confirmed','wrong_person','unknown']='',permission:Literal['','granted','declined','unknown']='',orientation:Literal['','yes','no','unknown']='',invitation:Literal['','completed','partial','not_offered','unknown']='',assistant_version:int|None=Query(None,ge=1),prompt_version:str='',
+        duration_min:float|None=Query(None,ge=0,le=86400),duration_max:float|None=Query(None,ge=0,le=86400),transcript_status:Literal['','available','partial','unavailable','unknown']='',
+        question_topic:str='',has_callback:bool|None=None,critical_violation:bool=False,min_quality:float|None=Query(None,ge=0,le=100),connection:Literal['','connected','unanswered','unknown']='',count_unit:str=Query('attempts',pattern='^(attempts|recipients)$')):
+    def naive(value):
+        if value is None:return None
+        if value.tzinfo is None:raise HTTPException(422,'Dates require an explicit time zone')
+        return value.astimezone(timezone.utc).replace(tzinfo=None)
+    start,end=naive(start),naive(end)
+    if start and end and start>=end:raise HTTPException(422,'End date must follow start date')
+    if duration_min is not None and duration_max is not None and duration_min>duration_max:raise HTTPException(422,'Duration range is invalid')
+    if question_topic and question_topic not in training_reports.TOPICS:raise HTTPException(422,'Unknown question topic')
+    return dict(start=start,end=end,outcome=outcome,device=device,source=source,processing=processing,needs_review=needs_review,
+        identity=identity,permission=permission,orientation=orientation,invitation=invitation,assistant_version=assistant_version,prompt_version=prompt_version,
+        duration_min=duration_min,duration_max=duration_max,transcript_status=transcript_status,question_topic=question_topic,has_callback=has_callback,
+        critical_violation=critical_violation,min_quality=min_quality,connection=connection,count_unit=count_unit)
+
+
+@router.get('/campaigns/{campaign_id}/training/overview')
+def training_overview(campaign_id:str,filters:dict=Depends(training_filters),db:Session=Depends(get_db)):
+    return operation(training_reports.overview,db,campaign_id,**filters)
+
+
+@router.get('/campaigns/{campaign_id}/training/calls')
+def training_calls(campaign_id:str,offset:int=Query(0,ge=0),limit:int=Query(25,ge=1,le=100),filters:dict=Depends(training_filters),db:Session=Depends(get_db)):
+    return operation(training_reports.calls_page,db,campaign_id,offset,limit,**filters)
+
+
+@router.get('/campaigns/{campaign_id}/training/calls/{request_id}')
+def training_detail(campaign_id:str,request_id:str,db:Session=Depends(get_db)):
+    return operation(training_reports.detail,db,campaign_id,request_id)
+
+
+@router.post('/campaigns/{campaign_id}/training/calls/{request_id}/reprocess')
+def training_reprocess(campaign_id:str,request_id:str,regenerate:bool=False,retranscribe:bool=False,db:Session=Depends(get_db),client:TeleExpertClient=Depends(provider_client)):
+    return operation(training_reports.reprocess,db,campaign_id,request_id,client,regenerate,retranscribe)
+
+
+@router.get('/campaigns/{campaign_id}/training/summary')
+def training_summary(campaign_id:str,filters:dict=Depends(training_filters),db:Session=Depends(get_db)):
+    return operation(training_reports.summary,db,campaign_id,**filters)
+
+
+@router.post('/campaigns/{campaign_id}/training/summary')
+def training_summary_refresh(campaign_id:str,filters:dict=Depends(training_filters),db:Session=Depends(get_db)):
+    return operation(training_reports.summary,db,campaign_id,refresh=True,**filters)
+
+
+@router.get('/campaigns/{campaign_id}/training/export')
+def training_export(campaign_id:str,format:str=Query('csv',pattern='^(csv|xlsx)$'),filters:dict=Depends(training_filters),db:Session=Depends(get_db)):
+    import csv,io
+    rows=operation(training_reports.cohort,db,campaign_id,**filters)
+    headers=['Request ID','Recipient ID','Recipient','Created at UTC','Call status','Outcome','Identity','Orientation','Invitation','Availability','Summary','Processing','Revision','Quality score','Coverage','Critical violations']
+    keys=['request_id','recipient_id','recipient','created_at','status','outcome','identity','orientation','invitation','availability','summary','processing','revision','quality_score','quality_coverage','critical_violations']
+    # Spreadsheet formula injection protection, including untrusted recipient names.
+    def safe(v):
+        if isinstance(v,str)and v.lstrip().startswith(('=','+','-','@')):return "'"+v
+        return v if v is not None else ''
+    values=[[safe(training_reports.row_view(*r).get(k))for k in keys]for r in rows]
+    if format=='xlsx':
+        from openpyxl import Workbook
+        stream=io.BytesIO();book=Workbook();sheet=book.active;sheet.title='Training calls';sheet.append(headers)
+        for row in values:sheet.append(row)
+        sheet.freeze_panes='A2';sheet.auto_filter.ref=sheet.dimensions;book.save(stream)
+        body=stream.getvalue();media='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    else:
+        stream=io.StringIO();writer=csv.writer(stream);writer.writerow(headers);writer.writerows(values)
+        body=stream.getvalue().encode('utf-8-sig');media='text/csv'
+    return Response(body,media_type=media,headers={'Content-Disposition':f'attachment; filename="training-analysis.{format}"','Cache-Control':'no-store'})

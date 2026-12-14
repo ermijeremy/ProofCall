@@ -33,6 +33,9 @@ def session_minutes(value: str, convention: str) -> int | None:
 
 
 def validate_activation(config, *, now=None):
+    if config.purpose == 'post_orientation_sales_training':
+        from app.schemas.training import validate_training_activation
+        return validate_training_activation(config, now=now)
     if config.purpose != 'recruitment' or config.conversation_policy != 'natural-v6':
         return
     now = (now or datetime.now(ZoneInfo(config.timezone))).astimezone(ZoneInfo(config.timezone))

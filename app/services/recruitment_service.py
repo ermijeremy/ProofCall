@@ -136,6 +136,8 @@ def replay_deadline(client: TeleExpertClient, created_at: datetime) -> datetime:
 
 
 def variables(config: RecruitmentConfig, lead: RecruitmentLead | None = None, *, include_callback: bool = True) -> dict:
+    if config.purpose == "post_orientation_sales_training":
+        return {"recipient_name": lead.name if lead else "Sandbox preview recipient"}
     data = config.model_dump(mode="json")
     schedule = spoken_schedule(config) if config.purpose == "recruitment" else {}
     return {key: schedule.get(key, data[key]) for key in ("training_location", "training_date", "session_one", "session_two", "clock_convention", "timezone")} | {
@@ -152,6 +154,9 @@ def save_campaign(db: Session, config: RecruitmentConfig, campaign_id: str | Non
         db.add(value)
         db.commit()
         return value
+    previous = campaign(db, campaign_id)
+    if (previous.config.get('purpose') == 'post_orientation_sales_training') != (config.purpose == 'post_orientation_sales_training'):
+        raise ValueError('Create a separate campaign for the new training script; existing campaign type is preserved')
     result = db.execute(update(RecruitmentCampaign).where(
         RecruitmentCampaign.campaign_id == campaign_id,
         RecruitmentCampaign.revision == expected_revision,
@@ -179,6 +184,10 @@ def prepare_assistant(db: Session, campaign_id: str, client: TeleExpertClient, *
     config = RecruitmentConfig.model_validate(current.config)
     validate_activation(config)
     original_assistant=current.assistant_id
+    if config.purpose == 'post_orientation_sales_training':
+        from app.schemas.training import supports
+        if not supports(client.provider_capabilities()):
+            raise RecruitmentConflict('Backend does not support the post-orientation training runtime')
     if config.purpose=='recruitment' and (config.conversation_policy=='natural-v6' or not current.assistant_id or refresh_contract):
         capabilities=client.provider_capabilities()
         if not supports_runtime(capabilities):
@@ -190,6 +199,10 @@ def prepare_assistant(db: Session, campaign_id: str, client: TeleExpertClient, *
                                  variables(config, include_callback="callback_number" in current.config))
         if config.purpose=='recruitment' and config.conversation_policy=='natural-v6' and preview.get('profile',{}).get('runtime_policy')!=RUNTIME_POLICY:
             raise RecruitmentConflict('Pinned assistant is missing the required recruitment runtime policy')
+        if config.purpose == 'post_orientation_sales_training':
+            from app.schemas.training import POLICY
+            if preview.get('profile',{}).get('runtime_policy') != POLICY:
+                raise RecruitmentConflict('Pinned assistant has the wrong campaign policy')
         if config.purpose != 'recruitment' or (profile_ready(preview.get('profile',{})) and current_agent_content(preview)):
             return current
     response = client.create_assistant(assistant_payload(config))
@@ -205,6 +218,10 @@ def prepare_assistant(db: Session, campaign_id: str, client: TeleExpertClient, *
         raise RecruitmentConflict('Backend preview lacks the required privacy and structured schedule contract')
     if config.purpose == 'recruitment' and not current_agent_content(preview):
         raise RecruitmentConflict('Agent content differs between dashboard and backend; activate the same content before preparing calls')
+    if config.purpose == 'post_orientation_sales_training':
+        from app.schemas.training import POLICY
+        if preview.get('profile',{}).get('runtime_policy') != POLICY:
+            raise RecruitmentConflict('Training campaign preview has the wrong runtime')
     result = db.execute(update(RecruitmentCampaign).where(
         RecruitmentCampaign.campaign_id == campaign_id,
         RecruitmentCampaign.revision == revision,
@@ -278,6 +295,10 @@ def new_call(db: Session, campaign_id: str, lead_id: str, request_id: str,
     config_data = snapshot["config"] if snapshot else current.config
     config = RecruitmentConfig.model_validate(config_data)
     validate_activation(config)
+    if config.purpose == 'post_orientation_sales_training':
+        from app.schemas.training import supports
+        if not lead.name.strip(): raise ValueError('Training requires the intended recipient name')
+        if not supports(client.provider_capabilities()): raise RecruitmentConflict('Training runtime unavailable')
     if config.purpose=='recruitment':
         if not supports_runtime(client.provider_capabilities()):
             raise RecruitmentConflict('Required recruitment runtime is unavailable; no call submitted')
@@ -292,7 +313,7 @@ def new_call(db: Session, campaign_id: str, lead_id: str, request_id: str,
         "phone_number": lead.phone_number, "assistant_id": snapshot["assistant_id"] if snapshot else current.assistant_id,
         "assistant_version": snapshot["assistant_version"] if snapshot else current.assistant_version,
         "variables": variables(config, lead, include_callback="callback_number" in config_data),
-        "task": ("Run the configured company questionnaire and record only actual answers." if config.purpose == 'questionnaire' else
+        "task": ("" if config.purpose == "post_orientation_sales_training" else "Run the configured company questionnaire and record only actual answers." if config.purpose == 'questionnaire' else
                  CALL_OBJECTIVE),
         "response_format": "both", "retries": 0, "answer_timeout_seconds": 45,
         "consent_evidence": {"captured_at": lead.created_at.replace(tzinfo=UTC).timestamp(),
@@ -400,6 +421,9 @@ def apply_status(db: Session, current: RecruitmentCall, payload: dict, *, author
         # Polling and webhook workers may have read different snapshots. Claim
         # the exact version read before writing; a late poll cannot rewind it.
         db.refresh(current)
+        if current.campaign_snapshot.get('purpose')=='post_orientation_sales_training':
+            from app.models.training_intelligence import TrainingArtifactTombstone
+            if db.get(TrainingArtifactTombstone,current.request_id):return current
         if current.status in TERMINAL and status != current.status:
             return current
         timestamp = payload.get("updated_at")
@@ -484,7 +508,10 @@ def apply_status(db: Session, current: RecruitmentCall, payload: dict, *, author
                     # A valid JSON shape alone does not make cited findings
                     # trustworthy. Reuse the intelligence pipeline's existing
                     # speaker/context/quote validation before showing 'ready'.
-                    if isinstance(transcript, dict) and isinstance(transcript.get('turns'), list):
+                    if current.campaign_snapshot.get('purpose') == 'post_orientation_sales_training':
+                        if not isinstance(transcript, dict):
+                            values.update(result_state='needs_review', error='Training transcript is unavailable.')
+                    elif isinstance(transcript, dict) and isinstance(transcript.get('turns'), list):
                         from app.services.recruitment_intelligence import validate_findings
                         evidence_transcript = {
                             'state': 'available', 'source': source,
@@ -534,6 +561,8 @@ def apply_status(db: Session, current: RecruitmentCall, payload: dict, *, author
                        .values(do_not_contact=True))
         from app.services.recruitment_intelligence import stage
         stage(db, current, payload)
+        from app.services.training_intelligence import stage as stage_training
+        stage_training(db,current,payload)
         db.commit()
         db.refresh(current)
         return current
@@ -669,8 +698,8 @@ def call_view(current: RecruitmentCall) -> dict:
             "assistant_id": current.request_payload["assistant_id"],
             "assistant_version": current.request_payload["assistant_version"],
             "campaign_revision": current.campaign_snapshot["revision"],
-            "training": {key: current.request_payload["variables"][key] for key in
-                         ("training_location", "training_date", "session_one", "session_two", "clock_convention")},
+            "training": ({"campaign_id":"post_orientation_sales_training", "start_date_iso":current.campaign_snapshot.get("training_start_date_iso","")} if current.campaign_snapshot.get("purpose") == "post_orientation_sales_training" else {key: current.request_payload["variables"][key] for key in
+                         ("training_location", "training_date", "session_one", "session_two", "clock_convention")}),
             "created_at": current.created_at.replace(tzinfo=UTC).isoformat(),
             "updated_at": current.updated_at.replace(tzinfo=UTC).isoformat()}
 
@@ -697,6 +726,13 @@ def workspace(db: Session, campaign_id: str) -> dict:
         intelligence_stats = [['Contacts',len(leads)],
             ['Verified interested',sum(p['findings']['interest']=='yes' and p['findings']['identity_status']=='confirmed' for p in profiles)],
             ['Need review / follow-up',sum(bool(p['review_count'] or p['outstanding_actions']) for p in profiles)],
+            ['Call requests',len(calls)]]
+    if current.config.get('purpose') == 'post_orientation_sales_training':
+        latest = {}
+        for item in calls: latest.setdefault(item.lead_id,item)
+        intelligence_stats = [['Contacts',len(leads)],
+            ['Training invitations delivered',sum(c.result_state == 'ready' and (c.result or {}).get('training_invitation_status') == 'completed' for c in latest.values())],
+            ['Need review',sum(c.result_state == 'needs_review' for c in latest.values())],
             ['Call requests',len(calls)]]
     return {"intelligence_stats":intelligence_stats, "campaign": campaign_view(current), "leads": [
         {"lead_id": lead.lead_id, "name": lead.name, "phone_number": lead.phone_number,
