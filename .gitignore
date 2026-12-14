@@ -16,3 +16,9 @@ data/callwise_responses/*.json
 
 # Private company onboarding credentials.
 .company-credentials/
+
+# Private campaign/database backups.
+.campaign-backups/
+
+# Local screenshots, recordings, exports and operational state.
+/runtime/

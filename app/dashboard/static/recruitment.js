@@ -41,9 +41,13 @@
     workspaceSignature = "",
     reviewSignature = "",
     audioCall = "",
-    audioObjectUrl = "",
-    noticeTimer;
+    audioObjectUrl = "";
+  let historyPage = 0, historyMeta = {page:0, pages:1};
+  const UI = window.RecruitmentUI;
   const intentions = new Map();
+  let selectedPool = "", selectedDevice = "", confirmedSelection = null, activeCalls = [];
+  let scheduleConsole = null, intelligenceConsole = null;
+  let connectionSequence = 0;
   let workspaceEpoch = 0;
   let editingLead = "";
   function text(parent, tag, value, cls) {
@@ -60,20 +64,16 @@
       if (!inline) {
         inline = text(dialog, "p", "", "callout dialog-notice");
         inline.setAttribute("role", "alert");
-        dialog.querySelector(".dialog-heading").after(inline);
+        const heading = dialog.querySelector(".dialog-heading");
+        if (heading) heading.after(inline); else dialog.prepend(inline);
       }
       inline.textContent = message;
       inline.hidden = false;
+      return;
     }
-    $("demo-notice").textContent = message;
-    $("demo-notice").dataset.error = String(error);
-    $("demo-notice").hidden = false;
-    clearTimeout(noticeTimer);
-    noticeTimer = setTimeout(
-      () => ($("demo-notice").hidden = true),
-      error ? 18000 : 7000,
-    );
+    UI.notify(message, {error});
   }
+
   function headers() {
     return companyId
       ? { "X-CSRF-Token": csrf }
@@ -152,6 +152,7 @@
       dirty: dirty(),
       lead: selected(),
       calls: workspace?.calls || [],
+      gatewayId: selectedDevice,
     });
   }
   function button(parent, label, handler, cls = "secondary-button") {
@@ -178,7 +179,10 @@
   }
   function setView(next) {
     view = next;
-    for (const name of ["desk", "history", "settings"])
+    window.scrollTo(0, 0);
+    if (next === "schedules") $("scheduled-panel").open = true;
+    $("current-view-label").textContent = {desk:"Call desk", schedules:"Schedules", history:"Call history", settings:"Campaign settings",overview:"Overview",candidates:"Candidates & review",followups:"Follow-ups"}[next] || next;
+    for (const name of ["desk", "schedules", "history", "settings", "overview", "candidates", "followups"])
       $("view-" + name).hidden = name !== next;
     document.querySelectorAll("[data-view]").forEach((n) => {
       n.classList.toggle("active", n.dataset.view === next);
@@ -186,6 +190,7 @@
       else n.removeAttribute("aria-current");
     });
     if (next === "history" && selectedCall) loadReview();
+    intelligenceConsole?.refresh();
   }
   function edit(config) {
     for (const key of fields)
@@ -248,6 +253,10 @@
     for (const el of form.querySelectorAll("input,select")) el.disabled = busy;
     for (const el of document.querySelectorAll("dialog input,dialog button"))
       el.disabled = busy;
+    $("caller-pool").disabled = busy || $("call-dialog").open;
+    $("caller-device").disabled = busy || $("call-dialog").open || !connection;
+    $("confirm-call").disabled = !!reason;
+    for (const el of document.querySelectorAll("#active-calls button")) el.disabled = busy;
     $("demo-new").disabled = busy;
     $("demo-campaign").disabled = busy;
     for (const id of ["open-add", "open-import", "export-results"])
@@ -305,6 +314,10 @@
       importPreview.campaignId !== current?.campaign_id ||
       !$("demo-import-permission").checked ||
       !$("demo-import-source").value.trim();
+    $("history-prev").disabled = busy || historyMeta.page === 0;
+    $("history-next").disabled = busy || historyMeta.page + 1 >= historyMeta.pages;
+    $("history-page-size").disabled = busy;
+    scheduleConsole?.controls(busy);
   }
   async function action(work) {
     if (busy) return;
@@ -321,8 +334,13 @@
     }
   }
   async function refreshConnection() {
+    const sequence = ++connectionSequence;
     try {
-      connection = await api("/connection");
+      const next = await api("/connection" + (selectedPool ? "?gateway_group_id=" + encodeURIComponent(selectedPool) : ""));
+      if (sequence !== connectionSequence) return;
+      connection = next;
+      selectedPool = connection.gateway_group_id || "";
+      renderDevices();
       const labels = {
         ready: "Phone ready",
         busy: "Phone busy",
@@ -333,11 +351,93 @@
       $("demo-connection").dataset.status = connection.status;
       if (document.activeElement !== form.elements.voice) voiceOptions();
     } catch (e) {
+      if (sequence !== connectionSequence) return;
       connection = null;
       $("demo-connection").textContent = "Phone unavailable";
       $("demo-connection").dataset.status = "offline";
+      $("caller-status").textContent = "Device status unavailable. " + e.message;
     }
     controls();
+  }
+
+  function renderDevices() {
+    const pools = $("caller-pool"), devices = $("caller-device");
+    pools.replaceChildren();
+    for (const g of connection.groups || []) text(pools, "option", g.name).value = g.id;
+    pools.value = selectedPool;
+    devices.replaceChildren();
+    text(devices, "option", "Automatic — any available phone").value = "";
+    for (const device of connection.devices || []) {
+      const option = text(devices, "option", device.label + " · " + (device.status === "idle" ? "Available" : device.status));
+      option.value = device.id;
+      option.disabled = device.status !== "idle";
+    }
+    if (selectedDevice && !(connection.devices || []).some(d => d.id === selectedDevice)) {
+      const missing = text(devices, "option", "Selected device unavailable · " + selectedDevice.slice(-8));
+      missing.value = selectedDevice; missing.disabled = true;
+    }
+    devices.value = selectedDevice;
+    $("caller-status").textContent = `${connection.idle_gateway_count} available · ${connection.busy_gateway_count} busy · ${connection.offline_gateway_count} offline. Caller number comes from the selected phone’s SIM.`;
+  }
+
+  function callerLabel(call) {
+    const assigned = call.assigned_gateway_id;
+    const known = connection?.devices?.find(d => d.id === assigned);
+    if (known) return known.label;
+    if (call.assigned_gateway_label) return call.assigned_gateway_label;
+    if (assigned) return assigned === call.requested_gateway_id && call.requested_gateway_label
+      ? call.requested_gateway_label : "Phone · " + assigned.slice(-8);
+    return call.requested_gateway_label || (call.requested_gateway_id
+      ? "Phone · " + call.requested_gateway_id.slice(-8) : "Automatic selection");
+  }
+
+  function renderActiveCalls() {
+    const target = $("active-calls");
+    target.replaceChildren();
+    $("active-calls-status").textContent = activeCalls.length
+      ? `${activeCalls.length} call(s) tracked. Available phones can start another call.` : "No active calls.";
+    for (const call of activeCalls) {
+      const card = text(target, "article", "", "active-call-card");
+      card.dataset.callId = call.request_id;
+      text(card, "strong", callerLabel(call));
+      text(card, "p", (call.contact_name || "Contact") + " · " + call.phone_number);
+      text(card, "p", call.status === "queued" && call.requested_gateway_id
+        ? "Queued — waiting for selected device" : C.label(call.status), "status-pill");
+      text(card, "small", "Call " + call.request_id.slice(0, 8), "muted");
+      if (call.error) text(card, "p", call.error, "small callout");
+      button(card, "View call", () => action(async () => {
+        if (current?.campaign_id !== call.campaign_id) await chooseCampaign(call.campaign_id);
+        if (current?.campaign_id !== call.campaign_id) return;
+        selectedCall = call.request_id; reviewSignature = "";
+        $("history-search").value=""; renderCalls(true); setView("history"); await loadReview();
+      }));
+      if (call.provider_call_id && call.status !== "processing") button(card,
+        call.status === "in_progress" ? "End this call" : "Cancel this call", async () => {
+          if (!(await UI.confirm({title:"End this call?",message:"The call to " + call.phone_number + " will end. Other active calls will continue.",confirmLabel:"End call",danger:true}))) return;
+          action(async () => {
+            await api("/calls/" + call.request_id + "/cancel", "POST");
+            await refreshActiveCalls(); await loadWorkspace(); await refreshConnection();
+          });
+        });
+      if (!call.provider_call_id && call.outstanding) button(card, "Check original submission", async () => {
+        if (!(await UI.confirm({title:"Check this submission?", message:"Check the original call using its saved caller device. This does not create a new call request.",confirmLabel:"Check submission"}))) return;
+        action(async () => {
+          await api("/calls/" + call.request_id + "/resume", "POST", {request_id: call.request_id, confirmed: true});
+          await refreshActiveCalls(); await loadWorkspace();
+        });
+      });
+    }
+    controls();
+  }
+
+  async function refreshActiveCalls() {
+    try {
+      activeCalls = (await api("/active-calls")).calls;
+      renderActiveCalls();
+    } catch (e) {
+      $("active-calls-status").textContent = "Active-call status unavailable. Previous results may be stale. " + e.message;
+      throw e;
+    }
   }
   function details(parent, pairs) {
     const dl = text(parent, "dl", "", "detail-list");
@@ -349,7 +449,7 @@
   }
   function training(c) {
     return [
-      ["Orientation", c.training_location],
+      ["Training", c.training_location],
       [
         "Date · Ethiopian",
         C.ethiopianDateLabel(c.training_date, c.training_calendar),
@@ -386,6 +486,7 @@
           "View all calls (" + count + ")",
           () => {
             $("history-search").value = lead.phone_number;
+            historyPage = 0;
             selectedCall = C.latest(workspace.calls, lead.lead_id).request_id;
             reviewSignature = "";
             renderCalls();
@@ -465,6 +566,7 @@
           count + (count === 1 ? " saved call" : " saved calls"),
           () => {
             $("history-search").value = lead.phone_number;
+            historyPage = 0;
             selectedCall = last.request_id;
             reviewSignature = "";
             renderCalls();
@@ -486,34 +588,30 @@
     }
     const totals = $("desk-totals");
     totals.replaceChildren();
-    for (const [label, count] of C.stats(leads, calls)) {
+    for (const [label, count] of (workspace?.intelligence_stats || C.stats(leads, calls))) {
       const n = text(totals, "div", "", "stat-card");
       text(n, "span", label);
       text(n, "strong", count);
     }
   }
-  function renderCalls() {
+  function renderCalls(revealSelected = false) {
     const target = $("demo-calls");
     target.replaceChildren();
-    const search = $("history-search").value.toLowerCase();
-    for (const call of workspace?.calls || []) {
+    const search = $("history-search").value.trim().toLowerCase();
+    const matching = (workspace?.calls || []).filter(call => {
       const lead = workspace.leads.find((l) => l.lead_id === call.lead_id);
-      if (
-        !(
-          (call.contact_name || lead?.name) +
-          " " +
-          (call.phone_number || lead?.phone_number || "") +
-          " " +
-          call.request_id +
-          " " +
-          call.status +
-          " " +
-          C.label(call.result?.outcome)
-        )
-          .toLowerCase()
-          .includes(search)
-      )
-        continue;
+      return [call.contact_name || lead?.name, call.phone_number || lead?.phone_number,
+        call.request_id, call.status, C.label(call.result?.outcome)].join(" ").toLowerCase().includes(search);
+    });
+    const pageSize = Number($("history-page-size").value);
+    if (revealSelected === true) {
+      const index = matching.findIndex(call => call.request_id === selectedCall);
+      if (index >= 0) historyPage = Math.floor(index / pageSize);
+    }
+    historyMeta = C.paginate(matching, historyPage, pageSize);
+    historyPage = historyMeta.page;
+    for (const call of historyMeta.items) {
+      const lead = workspace.leads.find(l => l.lead_id === call.lead_id);
       const item = button(
         target,
         "",
@@ -530,6 +628,7 @@
       text(item, "small", call.phone_number || lead?.phone_number);
       text(item, "small", date(call.created_at));
       text(item, "small", "Call " + call.request_id.slice(0, 8));
+      text(item, "small", "Caller: " + callerLabel(call));
       pill(item, call.status, call.status === "completed" ? "good" : "");
       pill(
         item,
@@ -539,13 +638,13 @@
       if (call.result_state === "ready") pill(item, call.result.outcome);
     }
     if (!target.childElementCount)
-      text(target, "p", "No calls to show yet.", "muted");
-    $("history-count").textContent =
-      (workspace?.calls.length || 0) +
-      " saved calls · " +
-      target.querySelectorAll(".history-item").length +
-      " shown";
+      text(target, "p", search ? "No calls match your search." : "No calls to show yet.", "muted");
+    $("history-count").textContent = `${historyMeta.first}–${historyMeta.last} of ${historyMeta.total} calls` + (search ? ` · filtered from ${workspace?.calls.length || 0}` : "");
+    $("history-page").textContent = `Page ${historyPage + 1} of ${historyMeta.pages}`;
+    $("history-prev").disabled = busy || historyPage === 0;
+    $("history-next").disabled = busy || historyPage + 1 >= historyMeta.pages;
   }
+
   function resetAudio() {
     const audio = $("review-audio");
     audio.pause();
@@ -562,7 +661,11 @@
     selectedCall = "";
     resetAudio();
     $("review-content").hidden = true;
-    $("review-empty").hidden = false;
+    const empty = $("review-empty");
+    empty.replaceChildren();
+    text(empty, "h2", "Select a call");
+    text(empty, "p", "Select a call to see its analysis, transcript and recording.");
+    empty.hidden = false;
   }
   async function loadCampaigns(preferred = current?.campaign_id) {
     const data = await api("/campaigns");
@@ -582,7 +685,7 @@
     if (
       dirty() &&
       current &&
-      !window.confirm("Discard unsaved settings and switch campaigns?")
+      !(await UI.confirm({title:"Discard unsaved changes?", message:"Your campaign settings have not been saved. Switching campaigns will discard these changes.", confirmLabel:"Discard changes", danger:true}))
     ) {
       $("demo-campaign").value = current.campaign_id;
       return;
@@ -592,6 +695,7 @@
     workspaceSignature = "";
     selectedLead = "";
     $("history-search").value = "";
+    historyPage = 0;
     resetReview();
     clearImport();
     if (current) await loadWorkspace(true);
@@ -628,6 +732,10 @@
       if (view === "history" && selectedCall) loadReview();
     }
     controls();
+    await refreshActiveCalls();
+    await intelligenceConsole?.refresh();
+    try { await scheduleConsole?.refresh(); }
+    catch { $("schedule-worker-status").textContent = "Schedule status could not refresh. Check the connection and reload."; }
   }
   function setReviewTab(tab) {
     reviewTab = tab;
@@ -700,6 +808,7 @@
     text(heading, "p", "Call ID: " + call.request_id, "small muted");
     if (data.timing)
       details(heading, [
+        ["Caller device", callerLabel(call)],
         [
           "Connected duration",
           data.timing.connected_seconds == null
@@ -739,7 +848,9 @@
       );
     if (data.analysis_notice)
       text(target, "p", data.analysis_notice, "callout");
-    const result = call.result;
+    button(target,"Verify recruitment findings",async()=>{ await intelligenceConsole.review(call.request_id); });
+    text(target,'p','Provider analysis · evidence verification: '+C.label(data.intelligence_state||'pending'),'small muted');
+    const result = data.verified_findings ? {...call.result,...data.verified_findings,outcome:data.verified_outcome} : call.result;
     if (
       ["ready", "needs_review"].includes(call.result_state) &&
       result &&
@@ -749,15 +860,13 @@
         text(target, "p", "Provisional findings — verify against the recording before acting on them.", "callout");
       const box = text(target, "div", "", "summary-box");
       text(box, "h3", C.label(result.outcome));
-      text(box, "p", result.summary);
+      text(box, "p", result.summary || "No verified summary is available yet.");
       const grid = text(target, "div", "", "finding-grid");
       const labels = [
         ["identity_status", "Identity"],
         ["interest", "Interest in sales"],
-        ["invitation_status", "Orientation invitation"],
-        ["attendance_intent", "Attendance intent"],
-        ["work_preference", "Work preference"],
-        ["preferred_session", "Preferred session"],
+        ["invitation_status", "Invitation mentioned"],
+        ["conversation_status", "Conversation ending"],
         ["callback_request", "Callback request"],
         ["do_not_contact", "Permanent opt-out"],
       ];
@@ -765,8 +874,6 @@
         const finding = text(grid, "div", "", "finding");
         text(finding, "small", name);
         let v = result[key];
-        if (key === "preferred_session" && ["first", "second"].includes(v))
-          v = call.training[v === "first" ? "session_one" : "session_two"];
         text(
           finding,
           "strong",
@@ -799,6 +906,7 @@
           "Do not contact again. This contact is blocked from further calls.",
           "callout",
         );
+      text(target,"p","Invitation delivery: "+C.label(data.invitation_delivery||"unknown"),"small muted");
       const follow = text(target, "div", "", "summary-box");
       text(follow, "h3", "Follow-up");
       text(
@@ -808,15 +916,10 @@
           ? "Callback requested: " + result.callback_request
           : result.do_not_contact
             ? "No further calls."
-            : result.attendance_intent === "yes"
-              ? "Attendance intent stated. Registration is not confirmed."
-              : "No confirmed attendance or callback request.",
+            : (result.invitation_status === "offered" || ["complete","partial"].includes(data.invitation_delivery))
+              ? (data.invitation_delivery === "complete" ? "Complete invitation: transport delivery verified." : data.invitation_delivery === "partial" ? "Invitation partially delivered; details remain to be shared." : "Invitation mentioned; complete delivery is not verified.")
+              : "No verified training invitation or callback request.",
       );
-      if (result.unresolved_questions?.length) {
-        text(follow, "h3", "Questions for your team");
-        const list = text(follow, "ul", "");
-        for (const q of result.unresolved_questions) text(list, "li", q);
-      }
       text(
         target,
         "p",
@@ -859,6 +962,17 @@
       text(checks, "p", c.interruption_timing, "small muted");
     }
     const actions = text(target, "div", "", "review-actions");
+    if (data.lifecycle?.dial_outcome_unknown) {
+      text(target, "p", "Dial confirmation is missing. The original call may have rung. This phone is held unavailable until its state is resolved.", "callout");
+      button(actions, "Reconcile phone availability", () => action(async () => {
+        if (!(await UI.confirm({title:"Have you checked this phone?", message:"Confirm you checked the gateway phone and no carrier call is active. The phone must also report idle. This releases its availability; the original call outcome remains unknown. No call will be placed.",confirmLabel:"Phone checked idle"}))) return;
+        await api("/calls/" + call.request_id + "/reconcile-dial", "POST", {observed_gateway_idle:true,acknowledge_unknown_outcome:true});
+        reviewSignature = "";
+        await loadWorkspace();
+        await loadReview();
+        notice("Phone availability reconciled. The original outcome remains unknown. No call was placed.");
+      }));
+    }
     if (call.provider_call_id) {
       button(actions, "Refresh result", () =>
         action(async () => {
@@ -887,19 +1001,17 @@
       if (
         !["completed", "failed", "cancelled", "rejected"].includes(call.status)
       )
-        button(actions, "Cancel call", () => {
-          if (window.confirm("Cancel this existing call?"))
+        button(actions, "Cancel call", async () => {
+          if (await UI.confirm({title:"Cancel this call?", message:"This ends or cancels only the selected call. Other calls continue.",confirmLabel:"Cancel call",danger:true}))
             action(async () => {
               await api("/calls/" + call.request_id + "/cancel", "POST");
               await loadWorkspace();
             });
         });
     } else if (call.outstanding)
-      button(actions, "Check uncertain submission", () => {
+      button(actions, "Check uncertain submission", async () => {
         if (
-          window.confirm(
-            "Reconcile this same call using its original request ID?",
-          )
+          await UI.confirm({title:"Check this submission?", message:"Reconcile the original request without starting another call.",confirmLabel:"Check submission"})
         )
           action(async () => {
             await api("/calls/" + call.request_id + "/resume", "POST", {
@@ -917,6 +1029,49 @@
       text(turns, "p", data.transcript.warning, "callout");
     if (data.transcript.message)
       text(turns, "p", data.transcript.message, "callout");
+    if (data.transcript.processing_state === "provisional")
+      text(turns, "p", "Provisional live captions — post-call processing is still running.", "callout");
+    if (data.transcript.review_required)
+      text(turns, "p", "Some transcript passages need review. Compare them with the recording before relying on affected findings.", "callout");
+    if (data.transcript.caller_recognition?.status === "degraded")
+      text(turns, "p", "Dedicated live recognition became unavailable during this call. Some captions may use fallback recognition.", "callout");
+    if (data.transcript.original_live_turns?.length) {
+      const originals = text(turns, "details", "");
+      text(originals, "summary", "Original live captions");
+      for (const turn of data.transcript.original_live_turns)
+        text(originals, "p", `${turn.role}: ${turn.text}`);
+    }
+    for (const conflict of data.transcript.recognition_conflicts || []) {
+      const item = text(turns, "details", "");
+      if (conflict.kind === "numeric_fact_disagreement" && conflict.resolution !== "reviewed") {
+        item.open = true;
+        text(item, "p", "A number differs between transcripts. Neither version has been verified against the recording.", "callout");
+        if (Number.isInteger(conflict.turn_index) && data.transcript.turns[conflict.turn_index])
+          button(item, "Find this passage in the recording", () => seekTurn(conflict.turn_index));
+      }
+      text(item, "summary", "Recognition disagreement — " + C.label(conflict.kind));
+      text(item, "p", "Original live caption: " + conflict.original_live_text);
+      text(item, "p", "Post-call recognition: " + conflict.postcall_text);
+    }
+    const lookups = data.transcript.recruitment_runtime?.company_lookups;
+    if (Array.isArray(lookups) && lookups.length) {
+      const evidence = text(turns, "details", "");
+      text(evidence, "summary", "Company knowledge sources and lookups");
+      text(evidence, "p", "These records show retrieved information. Check the spoken transcript to verify what the agent actually answered.", "small muted");
+      for (const lookup of lookups.slice(-15)) {
+        text(evidence, "p", String(lookup.topic || "Company lookup").replaceAll("_", " ") + " · " + String(lookup.lookup_status || lookup.decision || lookup.name).replaceAll("_", " ") + (Number.isFinite(lookup.elapsed_ms) ? " · " + lookup.elapsed_ms + " ms" : "") + (lookup.cached ? " · cached" : ""));
+        for (const source of (Array.isArray(lookup.sources) ? lookup.sources : []).slice(0, 3)) {
+          text(evidence, "blockquote", String(source.evidence || ""));
+          try {
+            const url = new URL(source.url);
+            if (url.protocol !== "https:" || url.username || url.password) continue;
+            const link = text(evidence, "a", source.title || url.hostname);
+            link.href = url.href; link.target = "_blank"; link.rel = "noopener noreferrer";
+          } catch (_) { /* Invalid source URLs are never links. */ }
+          if (source.retrieved_at) text(evidence, "p", "Retrieved: " + String(source.retrieved_at), "small muted");
+        }
+      }
+    }
     for (const turn of data.transcript.turns) {
       const n = text(turns, "div", "", "transcript-turn " + turn.role);
       n.dataset.index = turn.index;
@@ -931,6 +1086,14 @@
           "",
         );
       text(n, "p", turn.text);
+      if (turn.original_live_text && turn.original_live_text !== turn.text)
+        text(n, "p", "Original live caption: " + turn.original_live_text, "small muted");
+      if (turn.text_source)
+        text(n, "small", "Recognition: " + C.label(turn.text_source), "muted");
+      if (turn.status === "fallback")
+        text(n, "p", "Dedicated recognition was unavailable for this caption. Verify important details against the recording.", "small muted");
+      if (turn.evidence_eligible === false)
+        text(n, "p", "This caption arrived late or could not be aligned. It was not used as a new caller decision.", "small muted");
     }
     if (!data.transcript.turns.length)
       text(turns, "p", "No transcript turns available.", "muted");
@@ -1049,8 +1212,29 @@
     .forEach((n) => (n.onclick = () => $(n.dataset.close).close()));
   $("contact-search").oninput = renderContacts;
   $("contact-filter").onchange = renderContacts;
-  $("history-search").oninput = renderCalls;
+  $("history-search").oninput = () => {historyPage=0; renderCalls();};
+  $("history-page-size").onchange = () => {historyPage=0; renderCalls();};
+  for (const [id,delta] of [["history-prev",-1],["history-next",1]]) $(id).onclick = () => {
+    historyPage += delta; resetReview(); renderCalls(); $("demo-calls").scrollTop=0;
+  };
+  scheduleConsole = window.createRecruitmentSchedules({api, action, notice, confirm:UI.confirm, showSchedules:()=>setView("schedules"),
+    context: () => ({campaign: current, dirty: dirty(), lead: selected(), pool: selectedPool,
+      device: selectedDevice, deviceLabel: $("caller-device").selectedOptions[0]?.textContent}),
+    openCall: async (campaignId, requestId) => {
+      if (current?.campaign_id !== campaignId) await chooseCampaign(campaignId);
+      selectedCall = requestId; $("history-search").value=""; renderCalls(true); setView("history"); await loadReview();
+    }});
+  intelligenceConsole = window.createRecruitmentIntelligence({api,action,notice,download,
+    context:()=>({campaign:current,view,navigate:setView,devices:connection?.devices||[]}),
+    openCallback:task=>scheduleConsole.openCallback(task),
+    openCall:async requestId=>{selectedCall=requestId;$("history-search").value="";renderCalls(true);setView("history");await loadReview();}});
   $("demo-refresh-connection").onclick = refreshConnection;
+  $("caller-pool").onchange = () => {
+    selectedPool = $("caller-pool").value; selectedDevice = "";
+    connection = null; controls(); refreshConnection();
+  };
+  $("caller-device").onchange = () => {selectedDevice = $("caller-device").value; controls();};
+  $("call-dialog").addEventListener("close", () => {confirmedSelection = null; controls();});
   function openContact(lead = null) {
     editingLead = lead?.lead_id || "";
     leadForm.reset();
@@ -1166,6 +1350,7 @@
       await refreshConnection();
       const reason = C.block({
         connection,
+        gatewayId: selectedDevice,
         campaign: current,
         dirty: dirty(),
         lead: selected(),
@@ -1177,6 +1362,8 @@
       text(target, "h3", selected().name);
       text(target, "p", selected().phone_number);
       details(target, [
+        ["Call from", selectedDevice ? connection.devices.find(d => d.id === selectedDevice).label : "Automatic — any available phone"],
+        ["Gateway pool", connection.groups.find(g => g.id === selectedPool)?.name],
         ["Contact source", selected().contact_source],
         ...training(current.config),
       ]);
@@ -1192,13 +1379,20 @@
           "A previous call needs review. Check that no stop request was missed before placing another call.",
           "callout",
         );
-      $("call-dialog").showModal();
+      confirmedSelection = {campaignId: current.campaign_id, leadId: selectedLead,
+        gateway_group_id: selectedPool, gateway_id: selectedDevice};
+      $("call-dialog").showModal(); controls();
     });
   $("confirm-call").onclick = () =>
     action(async () => {
+      const selection = confirmedSelection;
+      if (!selection || selection.campaignId !== current?.campaign_id || selection.leadId !== selectedLead ||
+          selection.gateway_group_id !== selectedPool || selection.gateway_id !== selectedDevice)
+        throw Error("Call details changed. Close this confirmation and review again.");
       await refreshConnection();
       const reason = C.block({
         connection,
+        gatewayId: selection.gateway_id,
         campaign: current,
         dirty: dirty(),
         lead: selected(),
@@ -1206,10 +1400,13 @@
       });
       if (reason) throw Error(reason);
       const lead = selected();
-      let id = intentions.get(lead.lead_id);
-      if (!id) {
-        id = crypto.randomUUID();
-        intentions.set(lead.lead_id, id);
+      let intention = intentions.get(lead.lead_id);
+      const route = {gateway_id: selection.gateway_id, gateway_group_id: selection.gateway_group_id};
+      if (intention && JSON.stringify(intention.route) !== JSON.stringify(route))
+        throw Error("An earlier submission used another device. Check its status before changing the caller.");
+      if (!intention) {
+        intention = {id: crypto.randomUUID(), route};
+        intentions.set(lead.lead_id, intention);
       }
       const call = await api(
         "/campaigns/" +
@@ -1218,14 +1415,17 @@
           lead.lead_id +
           "/call",
         "POST",
-        { request_id: id, confirmed: true },
+        { request_id: intention.id, confirmed: true, ...route },
       );
       intentions.delete(lead.lead_id);
       $("call-dialog").close();
       selectedCall = call.request_id;
       await loadWorkspace();
-      setView("history");
-      notice("Call submitted. Follow its progress here.");
+      await refreshConnection();
+      notice(call.status === "submission_unknown" ? "Submission uncertain. Check the original submission in Active calls; do not redial."
+        : call.status === "rejected" ? call.error
+        : "Call submitted. Follow it in Active calls or choose another available phone.",
+        ["submission_unknown", "rejected"].includes(call.status));
     });
   $("export-results").onclick = () =>
     download(
@@ -1334,16 +1534,19 @@
     polling = true;
     try {
       await refreshConnection();
+      await refreshActiveCalls();
       const id = current?.campaign_id;
-      if (!id) return;
-      for (const call of workspace?.calls || []) {
-        if (busy || current?.campaign_id !== id) return;
-        if (call.provider_call_id && (call.outstanding || call.status === "processing"))
-          await api("/calls/" + call.request_id + "/sync", "POST");
-      }
+      const updates = await Promise.allSettled(activeCalls.filter(call => call.provider_call_id)
+        .map(call => api("/calls/" + call.request_id + "/sync", "POST")));
+      await refreshActiveCalls();
+      if (updates.some(r => r.status === "rejected"))
+        $("active-calls-status").textContent += " Some calls could not refresh; other calls continue updating.";
+      if (!id) { $("live-update-status").hidden = true; return; }
       if (!busy && current?.campaign_id === id) await loadWorkspace();
+      $("live-update-status").hidden = true;
     } catch (e) {
-      notice("Live status could not refresh: " + e.message, true);
+      $("live-update-status").textContent = "Live updates interrupted. Reconnecting…";
+      $("live-update-status").hidden = false;
     } finally {
       polling = false;
     }

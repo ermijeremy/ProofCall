@@ -1,9 +1,9 @@
 {% extends 'base.html' %}
 {% block title %}Company sign in · ProofCall{% endblock %}
-{% block chrome %}<header class="page-head"><a class="brand-link" href="/login">ProofCall</a><h1>Company sign in</h1></header>{% endblock %}
+{% block chrome %}{% endblock %}
 {% block content %}
-<link rel="stylesheet" href="/static/recruitment.css">
-<div class="recruitment-app auth-page"><div class="auth-shell">
+<link rel="stylesheet" href="/static/recruitment.css?v=workspace-17">
+<div class="recruitment-app auth-page"><div class="auth-shell"><a class="auth-brand" href="/login"><span class="brand-mark">B</span><span>BeSingularity<small>Recruitment workspace</small></span></a><div class="auth-intro"><p class="eyebrow">WELCOME BACK</p><h1>Your recruitment workspace</h1><p class="muted">Sign in to manage contacts, conversations, and scheduled calls.</p></div>
 <p id="auth-notice" role="status" aria-live="polite"></p>
 <section id="existing-session" class="panel auth-session" hidden aria-label="Current company session">
 <h2>Already signed in</h2><p id="existing-account-name"></p>

@@ -22,6 +22,9 @@ from app.services import recruitment_service as service
 from app.services import recruitment_import
 from app.services import recruitment_review
 from fastapi.responses import Response
+from fastapi import Query
+from app.schemas.scheduling import ScheduleInput, ScheduleAction
+from app.services import recruitment_scheduling as scheduling
 from app.core.company_access import workspace_access
 from app.models.employer import Employer
 
@@ -98,8 +101,49 @@ def list_campaigns(request: Request, include_archived: bool = False, db: Session
 
 
 @router.get("/connection")
-def connection(client=Depends(provider_client)):
-    return operation(service.connection_status, client)
+def connection(request: Request, gateway_group_id: str = "", client=Depends(provider_client)):
+    return operation(service.connection_status, client, request.path_params.get('company_id'), gateway_group_id)
+
+
+@router.get("/active-calls")
+def active_calls(request: Request, db: Session = Depends(get_db)):
+    return operation(service.active_calls, db, request.path_params.get('company_id'))
+
+
+@router.get('/schedule-runs')
+def scheduled_runs(request: Request, offset: int = Query(0, ge=0), limit: int = Query(20, ge=1, le=100), db: Session = Depends(get_db)):
+    return operation(scheduling.list_runs, db, request.path_params.get('company_id'), offset, limit)
+
+
+@router.post('/campaigns/{campaign_id}/schedule-runs/preview')
+def preview_schedule(campaign_id: str, data: ScheduleInput, db: Session = Depends(get_db), client=Depends(provider_client)):
+    return operation(scheduling.preview, db, campaign_id, data, client)
+
+
+@router.post('/campaigns/{campaign_id}/schedule-runs', status_code=201)
+def create_schedule(campaign_id: str, data: ScheduleInput, db: Session = Depends(get_db), client=Depends(provider_client)):
+    return operation(scheduling.create_run, db, campaign_id, data, client)
+
+
+@router.get('/schedule-runs/{run_id}/jobs')
+def scheduled_contacts(run_id: str, request: Request, offset: int = Query(0, ge=0),
+                       limit: int = Query(50, ge=1, le=200), db: Session = Depends(get_db)):
+    run = operation(scheduling.get_run, db, run_id, request.path_params.get('company_id'))
+    return operation(scheduling.jobs_view, db, run, offset, limit)
+
+
+@router.post('/schedule-runs/{run_id}/action')
+def schedule_action(run_id: str, request: Request, data: ScheduleAction,
+                    db: Session = Depends(get_db), client=Depends(provider_client)):
+    run = operation(scheduling.get_run, db, run_id, request.path_params.get('company_id'))
+    return operation(scheduling.change_run, db, run, data.action, data.expected_revision, client)
+
+
+@router.put('/schedule-runs/{run_id}')
+def edit_schedule(run_id: str, request: Request, data: ScheduleInput, expected_revision: int = Query(ge=1),
+                   db: Session = Depends(get_db), client=Depends(provider_client)):
+    run = operation(scheduling.get_run, db, run_id, request.path_params.get('company_id'))
+    return operation(scheduling.reschedule, db, run, data, expected_revision, client)
 
 
 @router.post("/campaigns", status_code=201)
@@ -173,11 +217,14 @@ def import_contacts(campaign_id: str, data: RecruitmentImportInput, db: Session 
 @router.post("/campaigns/{campaign_id}/leads/{lead_id}/call", status_code=202)
 def dial(campaign_id: str, lead_id: str, data: RecruitmentDialInput,
          db: Session = Depends(get_db), client=Depends(provider_client)):
-    return service.call_view(operation(service.new_call, db, campaign_id, lead_id, str(data.request_id), client))
+    return service.call_view(operation(service.new_call, db, campaign_id, lead_id, str(data.request_id), client,
+                                       data.gateway_id, data.gateway_group_id))
 
 
 @router.post("/calls/{request_id}/resume")
 def resume(request_id: str, data: RecruitmentDialInput, db: Session = Depends(get_db), client=Depends(provider_client)):
+    if data.gateway_id or data.gateway_group_id:
+        raise HTTPException(status_code=400, detail="Resume uses the original saved caller device and pool")
     if str(data.request_id) != request_id:
         raise HTTPException(status_code=400, detail="Request ID must match the existing submission")
     return service.call_view(operation(service.resume_submission, db, request_id, client))
@@ -201,6 +248,13 @@ def retry_analysis(request_id: str, db: Session = Depends(get_db), client=Depend
 @router.get("/calls/{request_id}/review")
 def call_review(request_id: str, db: Session = Depends(get_db), client=Depends(provider_client)):
     return operation(recruitment_review.review, db, request_id, client)
+
+
+@router.post('/calls/{request_id}/reconcile-dial')
+def reconcile_dial(request_id: str, payload: dict, db: Session = Depends(get_db), client=Depends(provider_client)):
+    if set(payload)!={'observed_gateway_idle','acknowledge_unknown_outcome'} or any(v is not True for v in payload.values()):
+        raise HTTPException(status_code=400,detail='Confirm the phone was checked idle; the original call outcome remains unknown')
+    return service.call_view(operation(service.reconcile_call_dial,db,request_id,client))
 
 
 @router.get("/calls/{request_id}/transcript")
@@ -310,3 +364,98 @@ async def webhook(request: Request, db: Session = Depends(get_db)):
     # commit and processing, including events arriving before POST acceptance.
     operation(service.drain_events, db)
     return {"status": "accepted", "event_id": event_id}
+
+
+# All intelligence endpoints inherit company ownership, CSRF and no-store rules.
+from datetime import datetime
+from app.services import recruitment_intelligence as intelligence
+from app.schemas.recruitment_intelligence import ReviewInput, FollowUpUpdate, CallbackScheduleInput, CandidateLinkInput
+from app.core.company_access import is_admin, session_user
+
+
+def intelligence_actor(request, db):
+    return 'administrator' if is_admin(request.headers.get('authorization')) else session_user(request,db).username
+
+
+@router.get('/campaigns/{campaign_id}/intelligence/overview')
+def intelligence_overview(campaign_id: str, start: datetime | None=None, end: datetime | None=None,
+                          source: str='', device: str='', db: Session=Depends(get_db)):
+    return operation(intelligence.overview,db,campaign_id,start=start,end=end,source=source,device=device)
+
+
+@router.get('/campaigns/{campaign_id}/intelligence/candidates')
+def intelligence_candidates(campaign_id: str, offset: int=Query(0,ge=0),limit: int=Query(50,ge=1,le=200),
+    search: str=Query('',max_length=255),outcome: str='',needs_review: bool=False,funnel: str='',
+    start: datetime | None=None,end: datetime | None=None,source: str='',device: str='',db: Session=Depends(get_db)):
+    return operation(intelligence.candidates,db,campaign_id,offset,limit,search,outcome,needs_review,funnel=funnel,start=start,end=end,source=source,device=device)
+
+
+@router.post('/campaigns/{campaign_id}/intelligence/candidates/{lead_id}/link')
+def intelligence_link(campaign_id: str,lead_id: str,data: CandidateLinkInput,request: Request,db: Session=Depends(get_db)):
+    return operation(intelligence.link_candidate,db,campaign_id,lead_id,data,intelligence_actor(request,db))
+
+
+@router.get('/campaigns/{campaign_id}/intelligence/review-queue')
+def intelligence_review_queue(campaign_id: str,offset: int=Query(0,ge=0),limit: int=Query(50,ge=1,le=200),db: Session=Depends(get_db)):
+    return operation(intelligence.review_queue,db,campaign_id,offset,limit)
+
+
+@router.get('/calls/{request_id}/intelligence')
+def intelligence_call(request_id: str,db: Session=Depends(get_db)):
+    return operation(intelligence.review_view,db,request_id)
+
+
+@router.post('/calls/{request_id}/intelligence/review')
+def intelligence_review(request_id: str,data: ReviewInput,request: Request,db: Session=Depends(get_db)):
+    return operation(intelligence.review,db,request_id,data,intelligence_actor(request,db))
+
+
+@router.get('/campaigns/{campaign_id}/intelligence/follow-ups')
+def intelligence_followups(campaign_id: str,offset: int=Query(0,ge=0),limit: int=Query(50,ge=1,le=200),
+    status: str='',owner: str='',db: Session=Depends(get_db)):
+    return operation(intelligence.followups,db,campaign_id,offset,limit,status,owner)
+
+
+@router.put('/campaigns/{campaign_id}/intelligence/follow-ups/{task_id}')
+def intelligence_followup_update(campaign_id: str,task_id: str,data: FollowUpUpdate,request: Request,db: Session=Depends(get_db)):
+    return operation(intelligence.update_followup,db,campaign_id,task_id,data,intelligence_actor(request,db))
+
+
+@router.post('/campaigns/{campaign_id}/intelligence/follow-ups/{task_id}/schedule-draft',status_code=201)
+def intelligence_callback_draft(campaign_id: str,task_id: str,data: CallbackScheduleInput,request: Request,
+    db: Session=Depends(get_db),client=Depends(provider_client)):
+    return operation(intelligence.callback_draft,db,campaign_id,task_id,data,intelligence_actor(request,db),client)
+
+
+@router.get('/campaigns/{campaign_id}/intelligence/summary')
+def intelligence_summary(campaign_id: str,start: datetime | None=None,end: datetime | None=None,
+                         source: str='',device: str='',db: Session=Depends(get_db)):
+    report=operation(intelligence.overview,db,campaign_id,start=start,end=end,source=source,device=device)
+    text='\n\n'.join(report['report_summary'])+'\n\nUpdated: '+report['generated_at']+'\n'
+    return Response(text,media_type='text/plain',headers={'Content-Disposition':'attachment; filename="campaign-summary.txt"'})
+
+
+@router.get('/campaigns/{campaign_id}/intelligence/export')
+def intelligence_export(campaign_id: str,start: datetime | None=None,end: datetime | None=None,
+                        source: str='',device: str='',db: Session=Depends(get_db)):
+    import csv
+    import io
+    output=io.StringIO();writer=csv.writer(output)
+    fields=['name','phone_number','contact_source','identity_status','interest','invitation_status','outcome','callback_request','do_not_contact','invitation_delivery','review_count','last_attempt_status','summary']
+    writer.writerow(fields)
+    profiles,_,_,_=operation(intelligence.cohort,db,campaign_id,start=start,end=end,source=source,device=device)
+    for p in profiles:
+        row={**p,**p['findings'],'summary':p['summary'],
+             'last_attempt_status':(p['last_attempt'] or {}).get('status','')}
+        writer.writerow([recruitment_review.safe_cell(row.get(f,'')) for f in fields])
+    return Response('\ufeff'+output.getvalue(),media_type='text/csv',headers={'Content-Disposition':'attachment; filename="recruitment-intelligence.csv"'})
+
+
+@router.post('/calls/{request_id}/intelligence/refresh')
+def intelligence_refresh_artifacts(request_id: str,db: Session=Depends(get_db)):
+    return operation(intelligence.refresh_artifacts,db,request_id)
+
+
+@router.get('/campaigns/{campaign_id}/intelligence/follow-ups/{task_id}/history')
+def intelligence_followup_history(campaign_id: str,task_id: str,db: Session=Depends(get_db)):
+    return operation(intelligence.followup_history,db,campaign_id,task_id)

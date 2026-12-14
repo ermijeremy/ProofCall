@@ -16,7 +16,7 @@ from app.models.recruitment import RecruitmentLead, RecruitmentCampaign
 from app.services.recruitment_service import campaign
 
 MAX_BYTES = 2 * 1024 * 1024
-MAX_ROWS = 1000
+MAX_ROWS = 2000
 
 
 def normalize_phone(value) -> str:
@@ -61,7 +61,7 @@ def preview_excel(db: Session, campaign_id: str, content: bytes) -> dict:
                 raise ValueError("Save the workbook as .xlsx (without macros)")
         book = load_workbook(BytesIO(content), read_only=True, data_only=False, keep_links=False)
     except Exception as exc:
-        raise ValueError("Upload a valid .xlsx workbook, at most 2 MB and 1,000 rows") from exc
+        raise ValueError("Upload a valid .xlsx workbook, at most 2 MB and 2,000 rows") from exc
     try:
         sheet = book.worksheets[0]
         # Ignore unreliable worksheet dimensions, but bound rows and columns.
@@ -82,7 +82,7 @@ def preview_excel(db: Session, campaign_id: str, content: bytes) -> dict:
         seen, rows = set(), []
         for row_number, cells in enumerate(iterator, start=2):
             if row_number > MAX_ROWS + 1:
-                raise ValueError("Use at most 1,000 spreadsheet rows after the header")
+                raise ValueError("Use at most 2,000 spreadsheet rows after the header")
             name_cell, phone_cell = cells[columns["name"]], cells[columns["phone"]]
             if name_cell.value is None and phone_cell.value is None:
                 continue
@@ -120,15 +120,20 @@ def import_contacts(db: Session, campaign_id: str, data) -> dict:
         raise ValueError("Confirm permission to call the imported contacts")
     existing, blocked = contact_sets(db, campaign_id)
     imported = skipped = 0
+    added=[]
     for contact in data.contacts:
         phone = normalize_phone(contact.phone_number)
         if phone in existing or phone in blocked:
             skipped += 1
             continue
-        db.add(RecruitmentLead(lead_id=f"lead_{uuid4().hex}", campaign_id=campaign_id,
+        lead=RecruitmentLead(lead_id=f"lead_{uuid4().hex}", campaign_id=campaign_id,
                               name=contact.name, phone_number=phone,
-                              contact_source=data.contact_source, contact_permission=True))
+                              contact_source=data.contact_source, contact_permission=True)
+        db.add(lead); added.append(lead)
         existing.add(phone)
         imported += 1
+    db.flush()
+    from app.services.recruitment_intelligence import ensure_members
+    ensure_members(db,added)
     db.commit()
     return {"imported": imported, "skipped": skipped}

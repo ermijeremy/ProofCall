@@ -136,3 +136,29 @@ test('An incomplete or invalid Ethiopian date gives a field warning without cras
     assert.ok(C.warnings({...config, training_date:value, training_calendar:'ethiopian'}).length > 0);
   }
 });
+
+test('specific caller readiness is independent of another available phone', () => {
+  const connection = {status: 'ready', devices: [
+    {id: 'a', status: 'busy'}, {id: 'b', status: 'idle'}]};
+  assert.match(C.block({...state(), connection, gatewayId: 'a'}), /Selected caller/);
+  assert.match(C.block({...state(), connection, gatewayId: 'removed'}), /Selected caller/);
+  assert.equal(C.block({...state(), connection, gatewayId: 'b',
+    calls: [{lead_id: 'another-recipient', outstanding: true}]}), '');
+  assert.equal(C.block({...state(), connection, gatewayId: ''}), '');
+});
+
+test('history pagination bounds pages and never exposes the entire history', () => {
+  const items=Array.from({length:37},(_,id)=>({id}));
+  const first=C.paginate(items,0,10), next=C.paginate(items,1,10), last=C.paginate(items,999,10);
+  assert.equal(first.items.length,10);assert.equal(first.first,1);assert.equal(first.last,10);
+  assert.equal(first.pages,4);assert.equal(next.first,11);assert.equal(next.last,20);
+  assert.equal(last.page,3);assert.equal(last.items.length,7);assert.equal(last.last,37);
+  assert.equal(new Set([...first.items,...next.items].map(x=>x.id)).size,20);
+});
+test('history filtering, empty results and page-size changes clamp stale pages', () => {
+  const empty=C.paginate([],3,10);assert.equal(empty.page,0);assert.equal(empty.pages,1);
+  assert.equal(empty.first,0);assert.equal(empty.last,0);
+  const filtered=C.paginate(['one','two'],4,10);assert.equal(filtered.page,0);assert.equal(filtered.total,2);
+  assert.deepEqual(filtered.items,['one','two']);assert.equal(C.paginate([1],-1,0).page,0);
+  assert.equal(C.paginate(Array(37),3,20).page,1);
+});

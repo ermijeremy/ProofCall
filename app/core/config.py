@@ -1,6 +1,7 @@
 """Environment-backed application settings."""
 
 import os
+import json
 
 from dotenv import load_dotenv
 from pydantic import BaseModel, Field
@@ -16,6 +17,12 @@ class Settings(BaseModel):
     teleexpert_api_key: str = Field(default_factory=lambda: os.getenv("TELEEXPERT_API_KEY") or os.getenv("TELEXPERT_API_KEY", ""), repr=False)
     recruitment_operator_token: str = Field(default_factory=lambda: os.getenv("PROOFCALL_RECRUITMENT_OPERATOR_TOKEN", ""), repr=False)
     recruitment_webhook_url: str = Field(default_factory=lambda: os.getenv("PROOFCALL_RECRUITMENT_WEBHOOK_URL", ""))
+    recruitment_company_gateway_groups: dict[str, list[str]] = Field(
+        default_factory=lambda: json.loads(os.getenv("PROOFCALL_COMPANY_GATEWAY_GROUPS", "{}"))
+    )
+    recruitment_schedule_starts_per_minute: int = Field(default_factory=lambda: int(os.getenv("PROOFCALL_SCHEDULE_STARTS_PER_MINUTE", "10")), ge=1, le=60)
+    recruitment_scheduled_calls_enabled: bool = Field(default_factory=lambda:
+        os.getenv("PROOFCALL_SCHEDULED_CALLS_ENABLED", "false").lower() in {"true", "1", "yes"})
     teleexpert_timeout_seconds: int = Field(
         default_factory=lambda: int(os.getenv("TELEXPERT_TIMEOUT_SECONDS", "30"))
     )

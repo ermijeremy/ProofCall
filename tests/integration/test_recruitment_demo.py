@@ -3,6 +3,9 @@
 No models, devices or remote accounts are contacted. Contract fields come from
 TeleExpert feat/vapi-parity-control-plane's api.py, assistants.py and OpenAPI.
 """
+from app.agent_content_loader import content_identity
+from app.recruitment_conversation import RUNTIME_REVISION
+
 
 import base64
 import hashlib
@@ -54,22 +57,27 @@ class Provider:
         self.executions = 0
         self.analysis_retries = 0
         self.definition = None
+        self.runtime_policies = ["besingularity-recruitment-v1"]
         self.transcript = {"turns": [{"role": "assistant", "text": "Interested?", "offset_seconds": 0}, {"role": "caller", "text": "Yes, I am interested.", "offset_seconds": 2}]}
         self.audio = b"RIFFsynthetic-WAVE-audio"
         self.artifact_status = 200
+        self.status_failures = set()
         self.artifacts = {}
         self.lose_response = False
         self.reject = False
         self.ttl = 86400
-        self.gateways = [{"status": "idle"}]
+        self.gateways = [{"id": "phone-a", "name": "Recruitment A", "status": "idle", "group_id": "pool-a"}]
+        self.groups = [{"id": "pool-a", "name": "Default", "default": True}]
 
     def handle(self, request):
         path = request.url.path
         assert request.headers["Authorization"] == "Bearer FAKE_PROVIDER"
         if path == "/v1/gateways":
             return httpx.Response(200, json={"gateways": self.gateways})
+        if path == "/v1/gateway-groups":
+            return httpx.Response(200, json={"gateway_groups": self.groups})
         if path == "/v1/provider-capabilities":
-            return httpx.Response(200, json={"providers": [{"id": "gemini_live", "voices": ["Kore", "Puck"], "default_voice": "Kore"}], "call_submission": {"idempotency_ttl_seconds": self.ttl}})
+            return httpx.Response(200, json={"providers": [{"id": "gemini_live", "voices": ["Kore", "Puck"], "default_voice": "Kore", "supported_runtime_policies":self.runtime_policies, "runtime_policy_revisions":{p:RUNTIME_REVISION for p in self.runtime_policies}}], "call_submission": {"idempotency_ttl_seconds": self.ttl}})
         if path.endswith("/transcript"):
             return httpx.Response(self.artifact_status, json=self.artifacts.get(path.split('/')[-2], {}).get('transcript', self.transcript))
         if path.endswith("/audio"):
@@ -87,7 +95,7 @@ class Provider:
             assert set(body) == {"version", "variables"}
             assert body["version"] == 1
             assert set(body["variables"]) == set(self.definition["variable_schema"]["required"])
-            return httpx.Response(200, json={"assistant_id": ASSISTANT, "assistant_version": 1, "profile": {}})
+            return httpx.Response(200, json={"assistant_id": ASSISTANT, "assistant_version": 1, "agent_content": self.definition.get("metadata",{}).get("agent_content"), "backend_agent_content": content_identity(), "profile": {"runtime_policy":self.definition.get('metadata',{}).get('teleexpert_runtime_policy','') if self.runtime_policies else '', "recruitment_opening_mode":self.definition.get("metadata",{}).get("recruitment_opening_mode","legacy"), "recruitment_source_permission_required":self.definition.get("metadata",{}).get("recruitment_runtime_revision",0)>=5, "recruitment_schedule":self.definition.get("metadata",{}).get("recruitment_facts",{}).get("schedule",{})}})
         if path == "/v1/calls" and request.method == "POST":
             self.submissions += 1
             if self.reject:
@@ -108,6 +116,7 @@ class Provider:
             provider_id = f"{self.executions:032x}"
             self.bodies[key] = body
             self.calls[key] = {"id": provider_id, "status": "queued", "result": {},
+                               "gateway_id": body.get("gateway_id", "phone-a"),
                                "assistant_id": ASSISTANT, "assistant_version": 1}
             if self.lose_response:
                 self.lose_response = False
@@ -119,6 +128,8 @@ class Provider:
             value['result'] = {'analysis': analysis()}
             return httpx.Response(200, json=value)
         if path.startswith("/v1/calls/"):
+            if request.method == "GET" and path.rsplit("/", 1)[1] in self.status_failures:
+                return httpx.Response(503, text="Synthetic status lookup failure")
             value = next(item for item in self.calls.values() if item["id"] == path.rsplit("/", 1)[1])
             if request.method == "DELETE":
                 value.update(status="cancelled", result={})
@@ -510,7 +521,7 @@ def test_unknown_prompt_variables_and_nonconsenting_contact_are_rejected(setup):
 ])
 def test_connection_checks_actual_tenant_phone_status(setup, gateways, expected, online):
     client, provider, _ = setup
-    provider.gateways = gateways
+    provider.gateways = [{"id": f"phone-{i}", "group_id": "pool-a", **g} for i, g in enumerate(gateways)]
     response = client.get(BASE + '/connection', headers=AUTH)
     assert response.status_code == 200
     assert response.json()['status'] == expected
@@ -520,14 +531,16 @@ def test_connection_checks_actual_tenant_phone_status(setup, gateways, expected,
     assert client.get(BASE + '/connection').status_code == 401
 
 
-def test_custom_greeting_and_language_are_prepared_for_the_exact_revision(setup):
+def test_canonical_opening_overrides_old_saved_greeting_and_preserves_language(setup):
     client, provider, _ = setup
     config = client.get(BASE + '/defaults', headers=AUTH).json()['config']
     config.update(greeting='Greet Henok, offer a language choice, and wait.', language='Amharic', voice='Puck')
     current = client.post(BASE + '/campaigns', json=config, headers=AUTH).json()
     response = client.post(BASE + '/campaigns/' + current['campaign_id'] + '/prepare', headers=AUTH)
     assert response.status_code == 200
-    assert provider.definition['greeting'] == config['greeting']
+    from app.recruitment_conversation import GREETING
+    assert provider.definition['greeting'] == GREETING
+    assert config['greeting'] != GREETING
     assert provider.definition['language'] == 'Amharic'
     assert provider.definition['voice'] == 'Puck'
     assert provider.executions == 0
@@ -543,9 +556,10 @@ def test_dashboard_agent_name_and_single_orientation_are_snapshotted_before_dial
     cid = saved.json()['campaign_id']
     prepared = client.post(BASE + f'/campaigns/{cid}/prepare', headers=AUTH)
     assert prepared.status_code == 200, prepared.text
-    assert '"ሰላም"' in provider.definition['instructions']
-    assert '{{callback_number}}' in provider.definition['instructions']
-    assert 'under 35' in provider.definition['instructions']
+    assert provider.definition['metadata']['recruitment_facts']['agent_name'] == 'ሰላም'
+    assert provider.definition['metadata']['recruitment_facts']['callback_pronunciation']['number'] == config['callback_number']
+    assert provider.definition['metadata']['recruitment_facts']['companions'] == {'invited':True, 'age_under':35}
+    assert 'ከ35 ዓመት በታች' not in provider.definition['instructions']
     assert provider.executions == 0
     added = client.post(BASE + f'/campaigns/{cid}/leads', headers=AUTH, json={
         'name': 'ሀና', 'phone_number': '+251900000001',
@@ -656,7 +670,7 @@ def test_excel_import_rechecks_do_not_contact_after_preview(setup, db):
     [['Wrong', 'Headers'], ['Someone', '0911222333']],
     [['Name', 'Phone number']],
     [['Name', 'Phone', 'Phone number'], ['Someone', '0911222333', '0911222333']],
-    [['Name', 'Phone number']] + [['Person', '0911222333']] * 1001,
+    [['Name', 'Phone number']] + [['Person', '0911222333']] * 2001,
 ])
 def test_excel_rejects_bad_headers_empty_and_excess_rows(setup, rows):
     client, _, _ = setup
@@ -712,7 +726,10 @@ def test_standard_prompt_uses_all_campaign_parameters(setup):
     sent = provider.bodies['proofcall-recruitment:' + request_id]
     assert sent['variables']['recipient_name'] == 'New recipient'
     assert sent['variables']['contact_source'] == 'Permitted spreadsheet'
-    assert provider.definition['greeting'] == 'ሰላም {{recipient_name}}፣ ጤና ይስጥልኝ።'
+    from app.recruitment_conversation import GREETING
+    assert provider.definition['greeting'] == GREETING
+    assert "Say exactly 'ሄሎ ሰላም ጤና ይስጥልኝ!'" in provider.definition['greeting']
+    assert '{{recipient_name}} ነዎት?' not in provider.definition['greeting']
 
 
 def test_campaign_archive_schema_upgrade_preserves_existing_rows(engine, monkeypatch):
@@ -878,11 +895,11 @@ def test_contact_cannot_be_edited_while_submission_is_outstanding(setup):
 
 
 def test_preparation_uses_evidence_based_analysis_contract(setup):
-    from app.schemas.recruitment import RECRUITMENT_ANALYSIS_INSTRUCTIONS
+    from app.schemas.recruitment import PITCH_ANALYSIS_INSTRUCTIONS
     client, provider, _ = setup
     campaign_and_lead(client)
-    assert provider.definition['analysis_instructions'] == RECRUITMENT_ANALYSIS_INSTRUCTIONS
-    assert provider.definition['metadata']['analysis_contract'] == 'recruitment-analysis-v4'
+    assert provider.definition['analysis_instructions'] == PITCH_ANALYSIS_INSTRUCTIONS
+    assert provider.definition['metadata']['analysis_contract'] == 'recruitment-analysis-v6-focused'
     assert len(provider.definition['analysis_instructions']) <= 4000
     assert provider.executions == 0
 
@@ -909,14 +926,17 @@ def test_prepared_schedule_has_deterministic_ethiopian_wording_and_both_sessions
     from app.schemas.recruitment import RecruitmentConfig, assistant_payload
     config = RecruitmentConfig(training_date='2026-12-15', session_one='08:30 morning', session_two='13:30 afternoon', clock_convention='24h')
     definition = assistant_payload(config)['definition']
-    assert 'ታኅሣሥ 6፣ 2019 ዓ.ም.' in definition['instructions']
-    assert 'ከጠዋቱ ሁለት ሰዓት ከሰላሳ ደቂቃ' in definition['instructions'] and 'ከቀኑ ሰባት ሰዓት ከሰላሳ ደቂቃ' in definition['instructions']
-    assert 'You speak ONLY the assistant' in definition['instructions']
-    assert 'Never ask which time is convenient' in definition['instructions']
-    assert "WAIT for a NEW caller reply" in definition['instructions']
-    assert "Do not include a farewell" in definition['instructions']
-    assert "Only when the caller clearly says there are no" in definition['instructions']
-    assert "Speak slowly and clearly" in definition['instructions']
+    spoken = definition['metadata']['recruitment_facts']['schedule']['spoken']
+    assert 'ታኅሣሥ 6፣ 2019 ዓ.ም.' in str(spoken)
+    assert 'ከጠዋቱ ሁለት ሰዓት ከሰላሳ ደቂቃ' in str(spoken) and 'ከቀኑ ሰባት ሰዓት ከሰላሳ ደቂቃ' in str(spoken)
+    assert 'Do not ask for a session choice, work preference, attendance confirmation or registration' in definition['instructions']
+    assert 'Give BOTH configured sessions as alternatives' in definition['instructions']
+    assert "Wait for a new caller reply" in definition['instructions']
+    assert "Do not say goodbye or end_call in this question turn" in definition['instructions']
+    assert "A clear no-more-questions reply" in definition['instructions']
+    assert "Follow the system VOICE AND LANGUAGE policy" in definition['instructions']
+    from app.agent_content_loader import agent_text
+    assert "warm, unhurried telephone manner" in agent_text("system", "instructions")
     assert "immediately call end_call" not in definition['instructions']
 
 
@@ -1029,7 +1049,7 @@ def test_native_ethiopian_schedule_persists_and_reaches_provider_without_hour_co
     cid = response.json()['campaign_id']
     assert response.json()['config']['training_date'] == '2019-13-06'
     assert client.post(BASE + f'/campaigns/{cid}/prepare', headers=AUTH).status_code == 200
-    assert 'ጳጉሜን 6፣ 2019 ዓ.ም.' in provider.definition['instructions']
+    assert 'ጳጉሜን 6፣ 2019 ዓ.ም.' in str(provider.definition['metadata']['recruitment_facts']['schedule']['spoken'])
     contact = client.post(BASE + f'/campaigns/{cid}/leads', headers=AUTH, json={
         'name':'Recipient', 'phone_number':'+251900000001', 'contact_source':'Actual source', 'contact_permission':True})
     response, rid = dial(client, cid, contact.json()['lead_id'])

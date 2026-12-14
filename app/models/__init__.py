@@ -31,3 +31,5 @@ __all__ = [
     "WorkerAnswers",
     "WorkerAnswerRecord",
 ]
+
+from app.models import recruitment_intelligence  # register additive intelligence tables

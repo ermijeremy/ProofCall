@@ -243,3 +243,205 @@ passed account switching between two isolated test companies, forced first-login
 password change, explicit password change, wrong-workspace routing, Continue and
 Sign out. The changed sign-in page and versioned script are served by the existing
 local dashboard without restarting any service.
+
+## Scheduled campaign implementation (1,500-contact pilot)
+
+1. Add additive tables for runs, queued contacts, immutable attempts, and worker
+   leases/heartbeat. Pin assistant/configuration and provider context when the draft is saved.
+2. Add company-scoped preview/create/edit/activate/pause/cancel and paginated job
+   APIs. Validate wall-clock time against an explicit IANA zone, daily windows,
+   weekdays, expiry, routing authorization, suppression, and outstanding work.
+3. Implement a dedicated worker with durable claims, bounded capacity-aware
+   dispatch, persisted call intentions before HTTP, and original-ID recovery.
+   Share physical phone capacity with manual calls; never redial uncertain work.
+4. Add bounded no-answer/busy retries, per-run concurrency, a failure circuit
+   breaker, and pause/cancel checks before dispatch. Reconcile accepted work even
+   while a run is paused/cancelled; completed audio and pending analysis differ.
+5. Add schedule forms for one/all contacts, approval, run controls/progress,
+   paginated contact state and attempt history. Raise bounded imports to 2,000.
+6. Verify window/time-zone handling, restarts and lease fencing, conflicting
+   workers, device contention, retries, suppression, ownership, and 1,500 queued
+   contacts using simulated providers. Run Chrome workflow checks. Install a
+   supervised worker with automatic dialing disabled until pilot acceptance.
+
+Release gate: first prove real two-phone audio, then 10 and 50 controlled contacts
+before the full pilot. Do not enable live schedules during implementation.
+
+
+Implementation completed locally on 2026-12-11. The dashboard provides individual
+and campaign scheduling, preview, draft editing, explicit approval, pause/resume,
+cancellation, progress, and paginated attempt links to ordinary call review.
+Contact ordering is persisted. UTC storage and IANA display cover repeated/skipped
+DST minutes; ambiguous wall-clock input requires an explicit offset. The worker
+shares available devices with manual calls, enforces a project-wide start budget,
+uses persisted intentions and fenced leases, preserves unresolved submissions,
+checks current permission, and pauses on setup or repeated technical failures.
+
+Validation: 132 combined scheduling/device/recruitment/company checks passed,
+including a complete 1,500-contact simulation with 20 simulated phones and no
+duplicate calls. Subsequent focused checks passed all 28 non-load scheduler cases,
+including additional DST and setup/rejection failures. The Chrome walkthrough
+passed schedule preview/save/edit/approval, concurrent dispatch, pause/cancel,
+attempt review links, and company sign-in with zero uncaught JavaScript errors.
+All 10 JavaScript unit checks passed. The broader suite reported 665 passes and
+38 failures; the identical 38 failures reproduce on the unchanged HEAD baseline
+(629 passes), so none were introduced by these changes.
+
+The local database was privately backed up before startup upgrades. All 3 existing
+campaigns, 6 contacts and 52 calls were preserved. Both the dashboard and dedicated
+`proofcall-scheduled-worker.service` run locally; the authenticated schedule API
+returns HTTP 200 with a healthy heartbeat. Live automatic dialing remains false,
+there are no live scheduled runs, and no real calls were made during verification.
+No changes were committed or pushed. See the scheduled-campaign section in
+`demo/besingularity/OUTBOUND_DEMO.md` for installation, activation and recovery.
+
+
+## Workspace presentation and history pagination
+
+Completed the console presentation update: separate Schedules navigation, schedule
+cards with clear outcome/progress labels and meaningful contact/campaign titles,
+shared styling for desk/history/settings/sign-in/password/administration, responsive
+mobile layouts, and in-app confirmations replacing native browser prompts.
+Notifications are dismissible, errors persist until dismissed, and background
+connection retries use an inline status instead of repeated toasts. Confirmations
+show the first permitted calling time, avoiding confusion when a requested start
+falls outside the daily window. Cancel and Escape preserve the current data.
+
+History renders 10 records per page (20/50 selectable), shows range/page counts,
+and supports Previous/Next with disabled boundary buttons. Filtering and page-size
+changes reset pagination. Opening a saved call from an active call or a scheduled
+attempt reveals its page. Changing history pages clears the previous review and
+restores the Select a call prompt. Existing aggregate statistics and CSV exports
+retain all campaign records. This is presentation pagination over the existing
+campaign workspace response, not a change to its aggregation/data-fetch contract.
+
+Verification: all 12 JavaScript checks, 93 recruitment/company integration checks,
+and 28 non-load scheduler checks passed. The isolated Chrome walkthrough passed
+confirmation cancellation/approval, per-device call control, schedule controls,
+history pagination/search/page-size/boundaries, mobile layouts for every console
+page, and company account/password flows, with no uncaught JavaScript errors.
+Screenshots are in `/tmp/workspace-ui-release`. The local dashboard was reloaded;
+the supervised scheduler remains enabled and healthy. No live calls were placed
+by these checks, and no changes were committed or pushed.
+
+
+## Pitch-specific recruitment intelligence implementation
+
+1. Limit future assistant analysis to identity, sales interest, invitation delivery,
+   explicit callbacks/opt-outs/questions, summary and supporting evidence. Preserve
+   historical provider results and the existing question period before farewell.
+2. Add durable analysis jobs, immutable revisions/transcript snapshots, measured
+   execution facts, company-owned candidate memberships and audited human reviews.
+3. Project last-established findings independently of the last attempt. Require
+   exact speaker/quote evidence before findings enter reporting. Keep ambiguity
+   and duplicate-contact handling explicit rather than guessing identities.
+4. Add campaign Overview, paginated Candidates/Review queue and Follow-ups pages.
+   Reconcile metrics and drill-down records using one cohort/filter implementation.
+5. Convert explicit callbacks into schedule drafts only after staff chooses time
+   and caller route; ordinary schedule approval remains required. No attendance,
+   sentiment, demographic/eligibility scoring or unsolicited preference questions.
+6. Verify three Amharic pitch paths, ambiguous replies, repeat calls, versioning,
+   review conflicts, permissions, callback deduplication, recovery and pilot scale.
+   Back up and migrate existing data; install the independent read-only analysis
+   worker and verify the live UI without placing calls during development.
+
+### Implemented pitch contract and operating flow
+
+Future BeSingularity calls now use `recruitment-analysis-v5-pitch`. They persist
+only identity, interest in sales, orientation invitation delivery, explicit
+callback wording, permanent opt-out, unanswered questions, factual summary,
+outcome, evidence and recognition warnings. The original three pitch paths,
+truthful contact source, slow conversational pace and question period remain.
+No employment preference, attendance prediction, sentiment, demographic or
+eligibility fields are added. Historical results retain their original schema.
+
+The additive intelligence tables separate the analysis inbox, measured call
+facts, immutable provider/transcript revisions, current accepted projection,
+human decisions, company candidate membership, follow-ups and audit history.
+The independent worker reads provider artifacts; it never submits calls or
+approves schedules. Claims with missing citations, ambiguous acknowledgments,
+wrong speakers, uncertain recognition or mismatched assistant versions do not
+become candidate answers. Unknown is not a rejection. An uncited absence of an
+invitation stays unknown without invalidating a separately evidenced rejection.
+
+Candidate findings are derived within a campaign and filtered call cohort.
+The latest unanswered attempt does not erase an earlier accepted answer. Shared
+numbers are flagged; staff can explicitly link verified candidates across
+campaigns in the same company. Separate people sharing a number are not merged.
+Human changes require listening attestation, reason and current analysis version;
+reanalysis preserves those changes and requests review rather than overwriting.
+
+Overview, candidate pages and export share date/source/device filtering. Dates
+are Gregorian, UTC+3 in the UI, with an exclusive end date. Funnel stages open
+matching candidate records. Counts distinguish requests, verified dialling,
+verified answers and unique candidates. Answer rate is explicitly the answered
+fraction among known answer dispositions, with unknown dispositions displayed;
+it is not presented as the answer rate of all requests. Interest rate uses only
+confirmed identities with a known interest answer, and shows unknown coverage.
+Durations require a provider `measured` flag. Invitations outside the nested
+identity/interest funnel remain visible. No attendance rate is inferred.
+
+To use the feature:
+
+1. Reload the workspace. **Overview** shows findings, coverage and worker health.
+2. Open **Candidates & review**, then a candidate to see established findings,
+   separate last attempt, supporting calls and possible duplicate memberships.
+3. Use **Review queue → Review findings → Listen to the saved call**. Reopen the
+   findings, enter only verified values, provide a reason and listening attestation,
+   then save. Originals, evidence and decision history remain accessible. Use
+   **Refresh saved evidence** for a read-only artifact retry without dialling.
+4. In **Follow-ups**, assign owner, status and explicit UTC due time with a reason.
+   Callback wording is retained verbatim; relative dates are never auto-converted.
+5. **Create schedule draft** opens the existing scheduler with the callback's
+   contact and currently selected caller route. Confirm the Gregorian date, IANA
+   time zone, daily window and device, preview, then save. Approve separately in
+   **Schedules**. Replayed requests return the same linked draft. Linked schedule
+   progress updates the follow-up, and verified opt-out cancels unsubmitted work.
+
+Candidate/review/follow-up lists use server pagination (50 rows; API cap 200).
+The existing history page retains 10/20/50-row pagination. API ownership, CSRF,
+no-store responses, escaped rendering and spreadsheet-safe exports apply to the
+new views. Reads do not mutate follow-up status; the worker reconciles progress.
+
+Portable service installation:
+
+```bash
+.venv/bin/python scripts/install_intelligence_worker.py --start
+systemctl --user status proofcall-intelligence-worker.service
+```
+
+For a deliberate future-assistant contract upgrade, without changing saved call
+or schedule snapshots:
+
+```bash
+.venv/bin/python scripts/upgrade_recruitment_analysis.py --company-id COMPANY_ID
+```
+
+The deployment used a private SQLite backup, additive table creation and
+idempotent provisional backfill. Existing records are not treated as verified
+merely because their old provider analysis said ready. Local services restart
+independently, and per-job leases recover interrupted analysis work. Production
+calling still needs an online gateway and the existing scheduler worker; a local
+worker cannot execute while its computer is off.
+
+### Release verification · 2026-12-11
+
+- 32 pitch-intelligence tests passed, including all three Amharic paths,
+  contextual acknowledgments, wrong-person attribution, uncertain recognition,
+  immutable replay/reanalysis, human review conflicts, artifact recovery,
+  callback draft idempotency, opt-out, company isolation and 1,500 profiles.
+- Recruitment API and company workspace regressions passed. All 41 routing and
+  non-load scheduler checks passed; the existing 1,500-call dispatch simulation
+  had already passed. All 12 JavaScript logic checks passed.
+- Chrome desktop/mobile walkthrough passed with no uncaught JavaScript errors:
+  profiles, evidence corrections, callback bridge, funnel drill-down/clear,
+  schedules, call history pagination, concurrent-device controls and accounts.
+  Screenshots: `/tmp/recruitment-intelligence-final-qa`.
+- Both hosted BeSingularity assistant definitions were fetched and checked for
+  the exact pitch-only field set. New local endpoints returned HTTP 200;
+  unauthenticated access returned 401. Dashboard, scheduler and intelligence
+  services are enabled/active, with a fresh analysis heartbeat and no global
+  worker error. All 61 call records and four closed schedules remain present.
+- Historical uncertain/unavailable evidence remains flagged for review. Real
+  speech quality and the new analysis results still need a fresh human-reviewed
+  test call; validation did not place real calls. No commit or push was made.

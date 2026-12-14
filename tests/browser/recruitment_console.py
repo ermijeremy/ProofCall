@@ -68,6 +68,8 @@ class Browser:
                 return value.get('result', {})
 
     def js(self, expression):
+        if 'requestSubmit()' in expression or '.click()' in expression:
+            self.wait('!document.getElementById("save-prepare") || !document.getElementById("save-prepare").disabled || !!document.querySelector("#action-dialog[open]")')
         value = self.call('Runtime.evaluate', expression=expression, returnByValue=True, awaitPromise=True)
         if 'exceptionDetails' in value:
             raise AssertionError(value['exceptionDetails'])
@@ -81,6 +83,7 @@ class Browser:
         raise AssertionError(('Timed out: '+expression, self.js('({url:location.href,title:document.title,body:document.body?.innerText.slice(0,1000)})'),self.errors))
 
     def click(self, selector):
+        self.wait(f'!!document.querySelector({json.dumps(selector)}) && !document.querySelector({json.dumps(selector)}).disabled')
         self.js(f'document.querySelector({json.dumps(selector)}).click()')
 
     def fill(self, selector, value):
@@ -99,6 +102,7 @@ def main():
     # threads. Use independent SQLite connections as the real service does.
     engine = create_engine('sqlite:///' + str(Path(database_files.name)/'test.db'), connect_args={'check_same_thread': False})
     Base.metadata.create_all(engine)
+    settings.recruitment_scheduled_calls_enabled = False
     settings.recruitment_operator_token = TOKEN
     settings.recruitment_webhook_url = 'https://proofcall.test/api/recruitment/webhook'
     settings.teleexpert_webhook_secret = SECRET
@@ -177,7 +181,7 @@ def main():
                 for rid in ids:
                     b.click('[data-call-id="' + rid + '"]')
                     b.wait('document.getElementById("review-heading").textContent.includes(' + json.dumps(rid) + ')')
-                assert b.js('document.getElementById("history-count").textContent') == '4 saved calls · 2 shown'
+                assert b.js('document.getElementById("history-count").textContent') == '1–2 of 2 calls · filtered from 4'
                 b.fill('#history-search', '')
                 b.wait('document.querySelectorAll(".history-item").length === 4')
                 b.click('[data-view=desk]')
@@ -208,7 +212,7 @@ def main():
                     assert stored['training_date'] == '2091-13-06'
                     assert stored['session_one'] == 'ከጠዋቱ 2:30'
                     assert stored['session_two'] == 'ከቀኑ 7:30'
-                assert 'ጳጉሜን 6፣ 2091 ዓ.ም.' in provider.definition['instructions']
+                assert 'ጳጉሜን 6፣ 2091 ዓ.ም.' in str(provider.definition['metadata']['recruitment_facts']['schedule']['spoken'])
                 assert provider.executions == 4, 'Preparing must not dial'
                 b.click('[data-view=desk]'); b.click('#open-import')
                 from openpyxl import Workbook
@@ -276,7 +280,7 @@ def main():
                 assert b.js('document.querySelector("#review-analysis .finding-grid") !== null'), 'Uncertain findings must remain visible with a review warning'
                 provider.artifact_status = 404
                 b.js(refresh)
-                b.wait('document.getElementById("transcript-turns").textContent.includes("not available")')
+                b.wait('document.getElementById("transcript-turns").textContent.includes("No transcript was retrieved")')
                 b.wait('!document.getElementById("demo-call").disabled')
                 assert b.js('document.querySelector("#review-analysis .finding-grid") === null'), 'Unavailable transcript must not appear to support confirmed findings'
                 provider.artifact_status = 200
@@ -297,6 +301,219 @@ def main():
                 b.click('#confirm-call')
                 b.wait('document.querySelectorAll(".history-item").length === 5')
                 assert provider.executions == 5, 'Explicit confirmation must create exactly one fake call'
+                # A failed lookup for this older call must not stop other calls updating.
+                provider.status_failures.add(list(provider.calls.values())[-1]['id'])
+                # Exercise two independent device choices against the real UI/API.
+                provider.gateways.append({'id': 'phone-b', 'name': 'Recruitment B', 'group_id': 'pool-a', 'status': 'idle'})
+                b.call('Emulation.setDeviceMetricsOverride', width=1480, height=1100, deviceScaleFactor=1, mobile=False)
+                b.click('[data-view=desk]'); b.click('#demo-refresh-connection')
+                b.wait('!!document.querySelector("#caller-device option[value=phone-b]")')
+                campaign_id = b.js('document.getElementById("demo-campaign").value')
+                parallel = []
+                for index, device_id in enumerate(('phone-a', 'phone-b')):
+                    name = 'Parallel contact ' + str(index + 1)
+                    response = httpx.post(f'http://127.0.0.1:{http_port}/api/recruitment/campaigns/{campaign_id}/leads',
+                        headers={'Authorization': 'Bearer ' + TOKEN}, json={'name': name,
+                        'phone_number': f'+25190000100{index}', 'contact_source': 'Consented browser test', 'contact_permission': True})
+                    assert response.status_code == 201, response.text
+                    b.fill('#contact-search', '')
+                    b.wait('[...document.querySelectorAll("#demo-leads button")].some(n=>n.textContent===' + json.dumps(name) + ')')
+                    b.js('[...document.querySelectorAll("#demo-leads button")].find(n=>n.textContent===' + json.dumps(name) + ').click()')
+                    b.js('document.getElementById("caller-device").value=' + json.dumps(device_id) + ';document.getElementById("caller-device").dispatchEvent(new Event("change"))')
+                    b.wait('!document.getElementById("demo-call").disabled')
+                    b.click('#demo-call'); b.wait('document.getElementById("call-dialog").open')
+                    assert b.js('document.getElementById("confirmation-details").textContent.includes(' + json.dumps(device_id[-8:]) + ')')
+                    b.click('#confirm-call'); b.wait('!document.getElementById("call-dialog").open')
+                    key = list(provider.calls)[-1]
+                    assert provider.bodies[key]['gateway_id'] == device_id
+                    provider.calls[key]['status'] = 'in_progress'
+                    next(d for d in provider.gateways if d['id'] == device_id)['status'] = 'busy'
+                    parallel.append(key.removeprefix('proofcall-recruitment:'))
+                    b.click('#demo-refresh-connection')
+                    if index == 0:
+                        b.wait('document.getElementById("caller-device").selectedOptions[0].disabled')
+                        assert b.js('document.getElementById("demo-call").disabled')
+                b.wait('[...document.querySelectorAll("#active-calls .active-call-card")].filter(n=>n.textContent.includes("Connected")).length>=2')
+                b.js('window.scrollTo(0,0)')
+                b.screenshot(output/'concurrent-device-calls.png')
+                b.call('Emulation.setDeviceMetricsOverride', width=390, height=844, deviceScaleFactor=1, mobile=False)
+                assert b.js('document.documentElement.scrollWidth <= window.innerWidth'), 'Concurrent call cards must fit mobile'
+                b.screenshot(output/'mobile-concurrent-calls.png')
+                b.call('Emulation.setDeviceMetricsOverride', width=1480, height=1100, deviceScaleFactor=1, mobile=False)
+                b.js('window.confirm=()=>{throw new Error("Native confirmation must not be used")};window.alert=window.confirm')
+                first_selector = '#active-calls [data-call-id="' + parallel[0] + '"]'
+                b.js('document.querySelector(' + json.dumps(first_selector) + ').querySelectorAll("button")[1].click()')
+                b.wait('document.getElementById("action-dialog").open')
+                b.click('#action-confirm')
+                b.wait('!document.querySelector(' + json.dumps(first_selector) + ')')
+                assert provider.calls['proofcall-recruitment:' + parallel[1]]['status'] == 'in_progress'
+                assert provider.executions == 7
+                print('Concurrent device selection, confirmation, stale busy device and isolated hangup: PASSED')
+                # Exercise real schedule forms and the durable worker with simulated calls.
+                from app.services import recruitment_scheduling as scheduling
+                from app.models.recruitment import ScheduledRun
+                from sqlalchemy import select
+                from datetime import timedelta
+                provider.status_failures.clear()
+                for key, value in list(provider.calls.items()):
+                    provider.complete(key.removeprefix('proofcall-recruitment:'), analysis())
+                    with Session(engine) as db: service.sync_call(db, key.removeprefix('proofcall-recruitment:'), remote)
+                for device in provider.gateways: device['status']='idle'
+                b.click('[data-view=desk]')
+                b.wait('!document.getElementById("schedule-all").disabled')
+                b.js('document.getElementById("caller-device").value="";document.getElementById("caller-device").dispatchEvent(new Event("change"))')
+                b.click('#schedule-all'); b.wait('document.getElementById("schedule-dialog").open')
+                assert b.js('document.querySelectorAll("#schedule-weekdays input:checked").length')==5
+                b.js('document.getElementById("schedule-form").requestSubmit()')
+                b.wait('!document.getElementById("schedule-preview").hidden')
+                b.js('document.getElementById("schedule-form").requestSubmit()')
+                b.wait('!document.getElementById("schedule-dialog").open && document.querySelectorAll(".schedule-run").length===1')
+                assert b.js('[...document.querySelectorAll(".schedule-run button")].find(n=>n.textContent==="Approve schedule").disabled')
+                b.js('[...document.querySelectorAll(".schedule-run button")].find(n=>n.textContent==="Edit draft").click()')
+                b.wait('document.getElementById("schedule-dialog").open')
+                b.fill('#schedule-form [name=max_concurrent]','2')
+                b.js('document.getElementById("schedule-form").requestSubmit()')
+                b.wait('!document.getElementById("schedule-dialog").open && document.getElementById("scheduled-runs").textContent.includes("up to 2 concurrent")')
+                settings.recruitment_scheduled_calls_enabled=True
+                b.wait('[...document.querySelectorAll(".schedule-run button")].some(n=>n.textContent==="Approve schedule"&&!n.disabled)')
+                b.js('[...document.querySelectorAll(".schedule-run button")].find(n=>n.textContent==="Approve schedule").click()')
+                b.wait('document.getElementById("action-dialog").open')
+                b.screenshot(output/'schedule-confirmation.png')
+                assert b.js('document.activeElement.id')=='action-cancel'
+                b.call('Emulation.setDeviceMetricsOverride',width=390,height=844,deviceScaleFactor=1,mobile=False)
+                assert b.js('document.documentElement.scrollWidth <= window.innerWidth')
+                b.screenshot(output/'mobile-confirmation.png')
+                b.call('Emulation.setDeviceMetricsOverride',width=1480,height=1100,deviceScaleFactor=1,mobile=False)
+                b.click('#action-cancel')
+                b.wait('!document.getElementById("action-dialog").open')
+                with Session(engine) as db: assert db.scalar(select(ScheduledRun)).status=='draft'
+                b.js('[...document.querySelectorAll(".schedule-run button")].find(n=>n.textContent==="Approve schedule").click()')
+                b.wait('document.getElementById("action-dialog").open')
+                b.click('#action-confirm')
+                b.wait('!!document.querySelector(".schedule-run[data-status=active]")')
+                with Session(engine) as db:
+                    run=db.scalar(select(ScheduledRun))
+                    scheduled_time=scheduling.first_window(run.start_at,run.expires_at,run.options)
+                    assert scheduling.tick(db,remote,scheduled_time)==2
+                b.wait('document.getElementById("scheduled-runs").textContent.includes("In progress: 2")')
+                b.js('[...document.querySelectorAll(".schedule-run button")].find(n=>n.textContent==="Pause new calls").click()')
+                b.wait('document.getElementById("action-dialog").open')
+                b.click('#action-confirm')
+                b.wait('!!document.querySelector(".schedule-run[data-status=paused]")')
+                b.js('[...document.querySelectorAll(".schedule-run button")].find(n=>n.textContent==="Contacts and attempts").click()')
+                b.wait('document.getElementById("schedule-jobs-dialog").open')
+                assert b.js('document.getElementById("jobs-prev").disabled && document.getElementById("jobs-next").disabled')
+                b.screenshot(output/'scheduled-contacts.png')
+                b.js('document.querySelector("#schedule-jobs button").click()')
+                b.wait('!document.getElementById("schedule-jobs-dialog").open && !document.getElementById("view-history").hidden')
+                b.wait('!document.getElementById("save-prepare").disabled')
+                b.click('[data-view=schedules]')
+                b.wait('[...document.querySelectorAll(".schedule-run button")].some(n=>n.textContent==="Cancel unsubmitted" && !n.disabled)')
+                b.js('[...document.querySelectorAll(".schedule-run button")].find(n=>n.textContent==="Cancel unsubmitted").click()')
+                b.wait('document.getElementById("action-dialog").open')
+                b.click('#action-confirm')
+                b.wait('!!document.querySelector(".schedule-run[data-status=cancelled]")')
+                with Session(engine) as db:
+                    assert scheduling.tick(db,remote,scheduled_time+timedelta(minutes=1))==0
+                settings.recruitment_scheduled_calls_enabled=False
+                print('Schedule preview, draft/edit, explicit approval, concurrent worker dispatch, pause/cancel and attempt pagination: PASSED')
+                # Pagination runs against real Chrome and an isolated database.
+                from app.models.recruitment import RecruitmentCall
+                from datetime import datetime
+                with Session(engine) as db:
+                    source=db.scalar(select(RecruitmentCall).order_by(RecruitmentCall.created_at.desc()))
+                    fields={column.name:getattr(source,column.name) for column in RecruitmentCall.__table__.columns}
+                    for index in range(23):
+                        values={**fields,'request_id':str(uuid4()),'provider_call_id':None,'active_lead_id':None,
+                            'status':'completed','created_at':datetime(2025,1,1)+timedelta(minutes=index)}
+                        db.add(RecruitmentCall(**values))
+                    db.commit()
+                b.click('[data-view=history]')
+                b.fill('#history-search','')
+                b.wait('document.querySelectorAll(".history-item").length===10')
+                first_page=b.js('[...document.querySelectorAll(".history-item")].map(n=>n.dataset.callId)')
+                assert b.js('document.getElementById("history-prev").disabled')
+                b.click('#history-next')
+                b.wait('document.getElementById("history-page").textContent.includes("Page 2")')
+                second_page=b.js('[...document.querySelectorAll(".history-item")].map(n=>n.dataset.callId)')
+                assert b.js('document.getElementById("review-empty").textContent.includes("Select a call")')
+                assert not set(first_page)&set(second_page)
+                b.click('#history-prev')
+                assert b.js('[...document.querySelectorAll(".history-item")].map(n=>n.dataset.callId)')==first_page
+                b.click('#history-next');b.fill('#history-search','+251900000001')
+                with Session(engine) as db:
+                    matching_count=sum(call.request_payload.get('phone_number')=='+251900000001' for call in db.scalars(select(RecruitmentCall)))
+                assert 2 <= matching_count < 10
+                b.wait('document.querySelectorAll(".history-item").length==='+str(matching_count))
+                assert b.js('document.getElementById("history-prev").disabled && document.getElementById("history-next").disabled')
+                b.fill('#history-search','does-not-exist')
+                assert b.js('document.querySelectorAll(".history-item").length')==0
+                assert b.js('document.getElementById("history-count").textContent.startsWith("0–0 of 0")')
+                b.fill('#history-search','');b.fill('#history-page-size','20')
+                b.js('document.getElementById("history-page-size").dispatchEvent(new Event("change"))')
+                assert b.js('document.querySelectorAll(".history-item").length')==20
+                b.fill('#history-page-size','10');b.js('document.getElementById("history-page-size").dispatchEvent(new Event("change"))')
+                b.click('#history-next');b.click('#history-next');b.click('#history-next')
+                assert b.js('document.getElementById("history-next").disabled')
+                b.click('#history-prev');b.click('#history-prev');b.click('#history-prev')
+                assert b.js('document.getElementById("history-prev").disabled')
+                b.js('window.scrollTo(0,0)');b.screenshot(output/'paginated-history.png')
+                b.click('[data-view=schedules]');b.js('window.scrollTo(0,0)');b.screenshot(output/'schedules-page.png')
+                # Evidence ingestion and correction through the real browser.
+                from app.services import recruitment_intelligence as intelligence
+                from tests.integration.test_recruitment_intelligence import findings as pitch_findings, transcript as pitch_transcript
+                with Session(engine) as db:
+                    call=db.get(RecruitmentCall,repeat_id)
+                    provider.transcript=pitch_transcript()
+                    provider.complete(repeat_id,pitch_findings(recognition_uncertainties=['Review this synthetic recording']))
+                    service.sync_call(db,repeat_id,remote)
+                    intelligence.process_jobs(db,remote,limit=100)
+                b.click('[data-view=overview]')
+                b.wait('document.getElementById("intelligence-overview").textContent.includes("Candidate funnel")')
+                b.screenshot(output/'intelligence-overview.png')
+                b.click('[data-view=candidates]')
+                b.wait('document.querySelectorAll("#intelligence-candidates tbody tr").length>0')
+                b.js('[...document.querySelectorAll("#intelligence-candidates button")].find(n=>n.textContent==="Demo applicant").click()')
+                b.wait('document.getElementById("intelligence-dialog").open')
+                assert b.js('document.getElementById("intelligence-dialog").textContent.includes("Established findings")')
+                b.screenshot(output/'candidate-profile.png')
+                b.js('document.getElementById("intelligence-dialog").close()')
+                b.click('[data-intelligence-tab=reviews]')
+                b.wait('!document.getElementById("intelligence-review-queue").hidden')
+                b.js('[...document.querySelectorAll("#intelligence-review-queue button")].find(n=>n.textContent==="Review findings").click()')
+                b.wait('document.querySelector("#intelligence-dialog [name=recording_reviewed]")!==null')
+                b.fill('#intelligence-dialog [name=identity_status]','confirmed')
+                b.fill('#intelligence-dialog [name=interest]','yes')
+                b.fill('#intelligence-dialog [name=invitation_status]','offered')
+                b.fill('#intelligence-dialog [name=callback_request]','Tomorrow morning please')
+                b.fill('#intelligence-dialog [name=reason]','Verified the saved synthetic conversation and explicit callback request.')
+                b.click('#intelligence-dialog [name=recording_reviewed]')
+                b.screenshot(output/'review-findings.png')
+                b.click('#intelligence-dialog form button[type=submit]')
+                b.wait('!document.getElementById("intelligence-dialog").open')
+                b.click('[data-view=followups]')
+                b.wait('document.getElementById("intelligence-follow-ups").textContent.includes("Tomorrow morning please")')
+                b.screenshot(output/'follow-ups.png')
+                b.js('[...document.querySelectorAll("#intelligence-follow-ups button")].find(n=>n.textContent==="Create schedule draft").click()')
+                b.wait('document.getElementById("schedule-dialog").open')
+                assert b.js('document.getElementById("schedule-selection").textContent.includes("Caller:")')
+                b.js('document.getElementById("schedule-dialog").close()')
+                b.click('[data-view=overview]')
+                b.wait('document.querySelectorAll(".intelligence-funnel button").length===3')
+                b.click('.intelligence-funnel button')
+                b.wait('!document.getElementById("view-candidates").hidden && document.getElementById("intelligence-candidates").textContent.includes("Funnel stage:")')
+                b.js('[...document.querySelectorAll("#intelligence-candidates button")].find(n=>n.textContent==="Clear funnel filter").click()')
+                b.wait('!document.getElementById("intelligence-candidates").textContent.includes("Funnel stage:")')
+                print('Intelligence overview, profile, evidence review, correction audit, callback task and scheduler bridge: PASSED')
+                for name in ['desk','history','settings','schedules','overview','candidates','followups']:
+                    b.call('Emulation.setDeviceMetricsOverride',width=390,height=844,deviceScaleFactor=1,mobile=False)
+                    b.click('[data-view='+name+']');b.js('window.scrollTo(0,0)')
+                    assert b.js('document.documentElement.scrollWidth <= window.innerWidth'),name+' overflowed mobile viewport'
+                    b.screenshot(output/('mobile-'+name+'-redesigned.png'))
+                b.call('Emulation.setDeviceMetricsOverride',width=1480,height=1100,deviceScaleFactor=1,mobile=False)
+                print('History pagination, page size, filtered/empty results, boundaries and all mobile pages: PASSED')
+
+
                 assert not b.errors, b.errors
                 print(json.dumps({'browser':'Chrome','checks':'passed','screenshots':str(output),'fake_calls_only':True,'uncaught_js_errors':len(b.errors)}))
                 # Account switching uses only synthetic accounts in this isolated DB.

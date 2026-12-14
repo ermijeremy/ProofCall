@@ -151,6 +151,10 @@ class TeleExpertClient:
     def retry_analysis(self, call_id: str) -> dict[str, Any]:
         return self._request("POST", f"/v1/calls/{call_id}/analysis/retry", json={}, retry_post=False)
 
+    def reconcile_dial(self, call_id: str) -> dict[str, Any]:
+        return self._request('POST',f'/v1/calls/{call_id}/reconcile-dial',
+            json={'observed_gateway_idle':True,'acknowledge_unknown_outcome':True},retry_post=False)
+
     def create_assistant(self, payload: dict[str, Any]) -> dict[str, Any]:
         return self._request("POST", "/v1/assistants", json=payload)
 
@@ -159,6 +163,9 @@ class TeleExpertClient:
 
     def gateways(self) -> dict[str, Any]:
         return self._request("GET", "/v1/gateways")
+
+    def gateway_groups(self) -> dict[str, Any]:
+        return self._request("GET", "/v1/gateway-groups")
 
     def preview_assistant(self, assistant_id: str, version: int, variables: dict[str, Any]) -> dict[str, Any]:
         return self._request("POST", f"/v1/assistants/{assistant_id}/preview",

@@ -28,6 +28,16 @@
       ready: "Analysis ready",
       pending: "Analysis pending",
       not_available: "Analysis unavailable",
+      queued: "Queued",
+      completed: "Completed",
+      failed: "Failed",
+      cancelled: "Cancelled",
+      rejected: "Rejected",
+      dialing: "Dialing",
+      dispatching: "Connecting",
+      not_answered: "Not answered",
+      retry_wait: "Retry scheduled",
+      rate_wait: "Waiting for capacity",
       in_progress: "Connected",
       processing: "Processing",
       submitting: "Submitting",
@@ -72,7 +82,7 @@
       !Number.isFinite(instant.getTime()) ||
       instant.toISOString().slice(0, 10) !== value
     )
-      throw Error("Use a valid orientation date.");
+      throw Error("Use a valid training date.");
     const days = Math.round(instant.getTime() / 86400000) + 2440588 - 1723856;
     const cycles = Math.floor(days / 1461),
       remainder = days - cycles * 1461;
@@ -109,7 +119,7 @@
       1723856 + 365 * year + Math.floor(year / 4) + 30 * (month - 1) + day - 1;
     const output = new Date((jd - 2440588) * 86400000).toISOString();
     if (output[0] === "+" || output[0] === "-")
-      throw Error("The orientation date is outside the supported range.");
+      throw Error("The training date is outside the supported range.");
     return output.slice(0, 10);
   }
   function pastOrientation(config) {
@@ -136,7 +146,7 @@
     try {
       if (pastOrientation(config))
         out.push(
-          "The orientation date is in the past. Choose the actual upcoming date.",
+          "The training date is in the past. Choose the actual upcoming date.",
         );
     } catch (error) {
       out.push(error.message);
@@ -154,7 +164,7 @@
   function latest(calls, leadId) {
     return calls.find((c) => c.lead_id === leadId);
   }
-  function block({ busy, connection, campaign, dirty, lead, calls = [] }) {
+  function block({ busy, connection, campaign, dirty, lead, calls = [], gatewayId = "" }) {
     if (busy) return "Finishing the current action…";
     if (!campaign)
       return "Set up and prepare your campaign in Campaign settings.";
@@ -165,17 +175,22 @@
       return "You have unsaved settings. Save and prepare the campaign first.";
     if (!campaign.assistant_id)
       return "Save and prepare your campaign in Campaign settings.";
+    if (gatewayId) {
+      const device = connection?.devices?.find((d) => d.id === gatewayId);
+      if (!device || device.status !== "idle")
+        return "Selected caller device is busy, offline, or unavailable. Choose an available phone.";
+    }
     if (connection?.status !== "ready")
       return connection?.status === "busy"
-        ? "The phone is busy. Wait for the current call to finish."
-        : "Connect the phone by USB and arm TeleExpert.";
+        ? "All phones in this pool are busy. Choose another pool or wait for a call to finish."
+        : "No available phone in this pool. Connect and arm TeleExpert, then refresh.";
     if (!lead) return "Select a contact to review the call.";
     if (lead.do_not_contact || !lead.contact_permission)
       return "This contact is not eligible to call.";
     if (calls.some((c) => c.lead_id === lead.lead_id && c.outstanding))
       return "This contact has an outstanding call. Check its history first.";
     if (pastOrientation(campaign.config))
-      return "Update the orientation date before calling.";
+      return "Update the training date before calling.";
     if (!lead.name?.trim())
       return "Add a recipient name so the agent can confirm who answered.";
     if (
@@ -202,14 +217,22 @@
         last.filter(
           (c) =>
             c.result_state === "needs_review" ||
-            c.result?.callback_request ||
-            c.result?.unresolved_questions?.length,
+            c.result?.callback_request,
         ).length,
       ],
       ["Calls placed", calls.length],
     ];
   }
+  function paginate(items, requestedPage = 0, requestedSize = 10) {
+    const size = Number.isFinite(requestedSize) && requestedSize > 0 ? Math.max(1, Math.min(50, Math.floor(requestedSize))) : 10;
+    const pages = Math.max(1, Math.ceil(items.length / size));
+    const page = Math.min(pages - 1, Math.max(0, Math.floor(Number(requestedPage)) || 0));
+    const start = page * size;
+    return {items: items.slice(start, start + size), page, pages, total: items.length,
+      first: items.length ? start + 1 : 0, last: Math.min(start + size, items.length)};
+  }
   return {
+    paginate,
     label,
     phone,
     today,

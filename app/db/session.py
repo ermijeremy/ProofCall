@@ -55,6 +55,8 @@ def _upgrade_legacy_sqlite_schema() -> None:
         "small_cell_threshold": "INTEGER NOT NULL DEFAULT 5",
     }
     table_upgrades = {
+        "recruitment_scheduled_contacts": {"position": "INTEGER NOT NULL DEFAULT 0"},
+        "recruitment_calls": {"assigned_gateway_id": "VARCHAR(200)", "requested_gateway_label": "VARCHAR(300)", "routing_snapshot": "JSON"},
         "recruitment_campaigns": {"archived": "BOOLEAN NOT NULL DEFAULT 0", "company_id": "VARCHAR(100) REFERENCES employers(company_id)"},
         "employers": employer_columns,
         "teleexpert_calls": {
