@@ -862,6 +862,11 @@
     $("review-content").hidden = false;
     const target = $("review-analysis");
     target.replaceChildren();
+    if (call.purpose === "post_orientation_sales_training") {
+      text(target, "h3", "Individual call analysis");
+      text(target, "p", "Review the conversation outcome, relevant questions and recommended follow-up.", "muted");
+      button(target, "Open call analysis", () => action(() => trainingConsole.openCall(call.request_id)));
+    } else {
     if (call.error) text(target, "p", call.error, "callout");
     if (call.result?.recognition_uncertainties?.length)
       text(
@@ -975,7 +980,8 @@
         "muted",
       );
     }
-    if (data.conversation_checks) {
+    }
+    if (data.conversation_checks && call.purpose !== "post_orientation_sales_training") {
       const checks = text(target, "details", "", "summary-box");
       text(checks, "summary", "Transcript coverage & conversation checks");
       const c = data.conversation_checks;
@@ -1260,8 +1266,8 @@
     context:()=>({campaign:current,view,navigate:setView,devices:connection?.devices||[]}),
     openCallback:task=>scheduleConsole.openCallback(task),
     openCall:async requestId=>{selectedCall=requestId;$("history-search").value="";renderCalls(true);setView("history");await loadReview();}});
-  trainingConsole = window.createTrainingIntelligence({api,action,notice,download,
-    context:()=>({campaign:current,view}),
+  trainingConsole = window.createTrainingIntelligence({api,action,notice,download,request,confirm:UI.confirm,
+    context:()=>({campaign:current,view,navigate:setView}),
     openCall:async requestId=>{selectedCall=requestId;$("history-search").value="";renderCalls(true);setView("history");await loadReview();}});
   $("demo-refresh-connection").onclick = refreshConnection;
   $("caller-pool").onchange = () => {
@@ -1494,6 +1500,8 @@
     await refreshConnection();
     const campaigns = await loadCampaigns();
     const saved =
+      campaigns.find(c => c.config.purpose === "post_orientation_sales_training" &&
+        c.config.name === "BeSingularity — Post-orientation training test") ||
       campaigns.find(
         (c) => c.config.purpose === "recruitment" && c.assistant_id,
       ) || campaigns.find((c) => c.config.purpose === "recruitment") ||

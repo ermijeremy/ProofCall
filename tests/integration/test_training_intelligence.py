@@ -330,14 +330,7 @@ def test_summary_cached_for_exact_scope_and_data(setup, db, data):
             assert "turns" not in kwargs["user"]
             return {
                 "executive_summary": "Validated invitations are present in this cohort.",
-                "findings": [
-                    {
-                        "topic": "Invitation delivery",
-                        "observation": "Transport-confirmed invitations were recorded.",
-                        "metric_refs": ["analyzed"],
-                        "evidence_refs": [],
-                    }
-                ],
+                "findings": [],
                 "recommendations": [],
             }
 
@@ -525,6 +518,12 @@ def test_company_sessions_cannot_read_or_reprocess_other_company_training(
     assert client.post(
         wrong + "/calls/" + current.request_id + "/reprocess", headers=headers
     ).status_code in {403, 404}
+    assert client.post(
+        wrong + "/calls/" + current.request_id + "/ai-report", headers=headers
+    ).status_code in {403, 404}
+    assert client.post(
+        own + "/calls/" + current.request_id + "/ai-report", headers={"Cookie": headers["Cookie"]}
+    ).status_code == 403
     no_csrf = {"Cookie": headers["Cookie"]}
     assert (
         client.post(

@@ -149,7 +149,7 @@ class TeleExpertClient:
         return self._request("GET", f"/v1/calls/{call_id}")
 
     def retry_analysis(self, call_id: str) -> dict[str, Any]:
-        return self._request("POST", f"/v1/calls/{call_id}/analysis/retry", json={}, retry_post=False)
+        return self._request("POST", f"/v1/calls/{call_id}/analysis/retry", json={}, retry_post=False, timeout=120)
 
     def reprocess_training_analysis(self, call_id: str, *, retranscribe: bool=False) -> dict[str, Any]:
         part='transcript'if retranscribe else 'analysis'

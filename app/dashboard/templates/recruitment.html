@@ -22,25 +22,36 @@
 
       <p id="intelligence-error" class="callout" role="alert" hidden></p>
       <section id="view-training-intelligence" class="console-view" hidden aria-labelledby="training-intelligence-title">
-        <div class="section-heading"><div><p class="eyebrow">POST-ORIENTATION CAMPAIGN</p><h1 id="training-intelligence-title">Training intelligence</h1><p class="muted">Evidence-based call results, invitation delivery and conversation quality.</p></div></div>
-        <form id="training-report-filters" class="training-filters card">
-          <label>From (Addis Ababa)<input name="start" type="date"></label><label>Before (Addis Ababa)<input name="end" type="date"></label>
+        <div class="section-heading training-page-heading">
+          <div><p class="eyebrow">CAMPAIGN ANALYTICS</p><h1 id="training-intelligence-title">Training intelligence</h1><p class="muted">Five-day training invitations · <span id="training-campaign-scope"></span></p></div>
+          <div class="training-page-actions">
+            <button type="button" id="training-report-refresh" class="secondary-button">Refresh</button>
+            <details class="training-export-menu" id="training-export-menu"><summary>Export report <span aria-hidden="true">⌄</span></summary><div class="training-export-options"><button type="button" id="training-export-csv">Download CSV</button><button type="button" id="training-export-xlsx">Download Excel</button><button type="button" id="training-export-print">Print / save PDF</button></div></details>
+          </div>
+        </div>
+        <form id="training-report-filters" class="training-filters card" aria-label="Filter training results">
+          <div class="training-filter-heading"><strong>Filter results</strong><span>Dates use Addis Ababa time · UTC+3</span></div>
+          <label>From date<input name="start" type="date"></label><label>Before date<input name="end" type="date"></label>
           <label>Outcome<select name="outcome"><option value="">All outcomes</option><option>training_invitation_delivered</option><option>training_invitation_partial</option><option>wrong_person</option><option>permission_declined</option><option>orientation_not_attended</option><option>training_declined</option><option>unavailable_for_training</option><option>callback_requested</option><option>busy</option><option>stop_requested</option><option>do_not_contact</option><option>incomplete</option></select></label>
+          <label>Analysis status<select name="processing"><option value="">All statuses</option><option>not_queued</option><option>pending</option><option>processing</option><option>done</option><option>failed</option></select></label>
           <label>Device ID<input name="device" placeholder="All devices"></label><label>Contact source<input name="source" placeholder="All sources"></label>
-          <label>Processing<select name="processing"><option value="">All states</option><option>not_queued</option><option>pending</option><option>processing</option><option>done</option><option>failed</option></select></label>
-          <label><input name="needs_review" type="checkbox">Needs review</label><button type="submit" class="primary-button">Apply filters</button>
-          <button type="button" id="training-export-csv" class="secondary-button">Export CSV</button><button type="button" id="training-export-xlsx" class="secondary-button">Export Excel</button>
+          <label><input name="needs_review" type="checkbox">Needs review</label>
+          <div class="training-filter-buttons"><button type="submit" class="primary-button">Apply filters</button><button type="button" id="training-filters-reset" class="secondary-button">Reset</button></div>
         </form>
-        <p id="training-report-state" role="status" aria-live="polite"></p>
-        <div id="training-report-metrics" class="training-metrics"></div>
-        <div class="training-report-grid"><article class="card"><h2>Conversation funnel</h2><div id="training-report-funnel"></div></article><article class="card"><h2>Call outcomes</h2><div id="training-report-outcomes"></div></article></div>
-        <article class="card"><h2>Invitation completeness</h2><p class="muted">Correct content and matching playback evidence are required. Delivery does not imply attendance.</p><div id="training-report-components"></div></article>
-        <article class="card"><h2>Caller questions and concerns</h2><div id="training-report-topics"></div><div id="training-report-concerns"></div></article>
-        <div class="training-report-grid"><article class="card"><h2>Agent quality</h2><div id="training-report-quality"></div></article><article class="card"><h2>Critical violations</h2><div id="training-report-violations"></div></article></div>
-        <article class="card"><h2>Campaign trends</h2><div id="training-report-trends"></div></article>
-        <article class="card"><div class="section-heading"><h2>AI campaign intelligence</h2><button type="button" id="training-summary-refresh" class="secondary-button">Generate report</button></div><p class="muted">Generated in the background from this filtered cohort. Counts above remain authoritative.</p><div id="training-report-summary"></div></article>
-        <article class="card"><h2>Individual calls</h2><div id="training-report-calls"></div><div id="training-report-pagination" class="pagination"></div></article>
-        <article class="card"><h2>Definitions and limitations</h2><div id="training-report-definitions"></div></article>
+        <div class="training-results-status"><p id="training-report-state" role="status" aria-live="polite"></p><span>All sections follow your selected filters</span></div>
+        <div id="training-report-metrics" class="training-metrics" aria-label="Campaign results"></div>
+        <article class="card training-summary-card"><div class="training-card-heading"><div><p class="eyebrow">AI OVERVIEW</p><h2>Campaign summary</h2></div><button type="button" id="training-summary-refresh" class="primary-button">Generate summary</button></div><div id="training-report-summary"></div></article>
+        <div class="training-report-grid">
+          <article class="card"><div class="training-card-heading"><div><h2>Conversation progress</h2><p class="muted">How far your conversations progressed</p></div></div><div id="training-report-funnel"></div></article>
+          <article class="card"><div class="training-card-heading"><div><h2>Call outcomes</h2><p class="muted">Connected conversation outcomes · connection failures in Advanced analytics</p></div></div><div id="training-report-outcomes"></div></article>
+        </div>
+        <article class="card" id="training-question-panel" hidden><h2>Frequently asked questions</h2><div id="training-report-questions"></div></article>
+        <article class="card" id="training-findings-panel" hidden><h2>Significant findings</h2><div id="training-report-findings"></div></article>
+        <article class="card" id="training-material-panel" hidden><h2>Material issues</h2><div id="training-report-material"></div></article>
+        <article class="card" id="training-followup-panel" hidden><h2>Actions and follow-up</h2><div id="training-report-followup"></div></article>
+        <details class="card training-activity"><summary><span>Advanced analytics<small>Coverage, invitation details and metric definitions</small></span></summary><div id="training-report-advanced"></div></details>
+        <article class="card training-calls-card"><div class="training-card-heading"><div><h2>Individual calls</h2><p class="muted">Open a call to read its summary or review the conversation.</p></div></div><div id="training-report-calls"></div><nav id="training-report-pagination" class="pagination" aria-label="Call report pages"></nav></article>
+        <details class="card training-activity"><summary><span>Daily activity<small>Calls and invitations over time · Addis Ababa</small></span><span aria-hidden="true">⌄</span></summary><div id="training-report-trends"></div></details>
       </section>
       <section id="view-overview" class="console-view" hidden>
         <div class="section-heading"><div><p class="eyebrow">RECRUITMENT INTELLIGENCE</p><h1>Overview</h1><p class="muted">Verified pitch findings, call execution and analysis quality.</p></div><div class="button-row"><button id="intelligence-refresh" class="secondary-button">Refresh findings</button><button id="intelligence-export" class="secondary-button">Export findings</button></div></div>
@@ -131,4 +142,4 @@
   <dialog id="call-dialog"><div class="dialog-heading"><h2>Ready to call?</h2><button type="button" data-close="call-dialog" class="icon-button" aria-label="Close call confirmation">×</button></div><p class="muted">This places one real phone call.</p><div id="confirmation-details"></div><div class="button-row"><button type="button" data-close="call-dialog" class="secondary-button">Go back</button><button id="confirm-call" class="primary-button">Place real call</button></div></dialog>
 </div>
 {% endblock %}
-{% block scripts %}<link rel="stylesheet" href="/static/training-intelligence.css?v=training-2"><script src="/static/recruitment-ui.js?v=workspace-18" defer></script><script src="/static/recruitment-core.js?v=workspace-18" defer></script><script src="/static/recruitment-schedules.js?v=workspace-18" defer></script><script src="/static/recruitment-intelligence.js?v=workspace-18" defer></script><script src="/static/training-intelligence.js?v=training-2" defer></script><script src="/static/recruitment.js?v=workspace-18" defer></script>{% endblock %}
+{% block scripts %}<link rel="stylesheet" href="/static/training-intelligence.css?v=training-14"><script src="/static/recruitment-ui.js?v=workspace-18" defer></script><script src="/static/recruitment-core.js?v=workspace-18" defer></script><script src="/static/recruitment-schedules.js?v=workspace-18" defer></script><script src="/static/recruitment-intelligence.js?v=workspace-18" defer></script><script src="/static/training-intelligence.js?v=training-14" defer></script><script src="/static/recruitment.js?v=workspace-22" defer></script>{% endblock %}

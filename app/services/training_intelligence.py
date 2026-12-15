@@ -4,9 +4,11 @@ All revisions preserve original quotes. Only the newest validated head counts.
 Provider context mismatches fail closed; no current campaign facts replace history.
 """
 
+from .training_business import business_view
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
 from copy import deepcopy
+from zoneinfo import ZoneInfo
 import hashlib
 import json
 import math
@@ -37,7 +39,14 @@ PURPOSE = "post_orientation_sales_training"
 
 class UpstreamAnalysisUnavailable(ValueError):
     """Terminal provider extraction failure; retrying None cannot repair it."""
-VERSION = "training-analytics-2"
+VERSION = "training-analytics-3"
+REPORTING_ZONE = ZoneInfo("Africa/Addis_Ababa")
+
+
+def question_group(topic):
+    # Topics are classified semantically by the existing individual AI analyst.
+    # Consolidate the approved location subtopics without parsing text/keywords.
+    return "location" if topic == "building_room" else topic
 TERMINAL = {
     "completed",
     "failed",
@@ -181,8 +190,22 @@ def validate(analysis, transcript):
     if not intelligence:
         raise ValueError("Legacy analysis requires explicit reprocessing")
     turns = transcript.get("turns", [])
+    business = intelligence.get("business")
+    if business:
+        expected = {key:value[key] for key in ("identity_status","permission_status","orientation_attendance","training_invitation_status","outcome")}
+        if business["basis"] != expected:
+            raise ValueError("Business narrative disagrees with authoritative findings")
+        questions = {q["id"]:q["status"] for q in intelligence["questions"]}
+        answers = business["answers"]
+        if business["version"] == "business-2":
+            if "findings" not in business or len(business["summary"].split()) > 60:
+                raise ValueError("AI report requires findings and a short summary")
+            if any(not item.get("text", "").strip() for item in business["follow_up"]):
+                raise ValueError("Advisory wording must be authored by the AI")
+        if len(answers) != len(questions) or {a["question_id"]:a["status"] for a in answers} != questions:
+            raise ValueError("Business question resolutions disagree with evidence")
 
-    def anchor(quote, index, role, optional=False):
+    def anchor(quote, index, role, optional=False, allow_uncertain=False):
         if optional and index == -1 and quote == "":
             return
         if (
@@ -193,11 +216,11 @@ def validate(analysis, transcript):
             or quote not in turns[index].get("text", "")
         ):
             raise ValueError("Invalid analysis evidence")
-        if role == "caller" and turns[index].get("evidence_eligible") is False:
+        if role == "caller" and not allow_uncertain and turns[index].get("evidence_eligible") is False:
             raise ValueError("Uncertain caller evidence")
 
     for e in value["evidence"]:
-        anchor(e["quote"], e["turn_index"], e["speaker"])
+        anchor(e["quote"], e["turn_index"], e["speaker"], allow_uncertain=e["field"] in {"transcript_status","recognition_uncertainties"})
     seen = set()
     for q in intelligence["questions"]:
         anchor(q["quote"], q["turn_index"], "caller")
@@ -375,6 +398,29 @@ def process_jobs(db, client, limit=10, now=None):
                     source["disposition"] = (
                         result.get("disposition") or latest["disposition"]
                     )
+            # Recover only explicit transient failures of a completed call.
+            # Existing durable leases/backoff bound the workload; this endpoint
+            # reuses retained evidence and the pinned profile, never redials.
+            processing_state = latest.get('analysis_processing') or {}
+            if (not isinstance(source.get('analysis'), dict)
+                    and latest.get('status') == 'completed'
+                    and processing_state.get('recoverable') is True
+                    and processing_state.get('failure_category') == 'transient_provider'
+                    and int(processing_state.get('attempts') or 0) < 3
+                    and not db.get(Tombstone, request_id)):
+                recovered = client.retry_analysis(current.provider_call_id)
+                if recovered.get('id') != current.provider_call_id or any(
+                    current.request_payload.get(field) is not None
+                    and recovered.get(field) != current.request_payload[field]
+                    for field in ('assistant_id', 'assistant_version')
+                ):
+                    raise ValueError('Recovered analysis belongs to another call or assistant')
+                latest = recovered
+                source['analysis'] = (recovered.get('result') or {}).get('analysis')
+                if not isinstance(source['analysis'], dict):
+                    state = recovered.get('analysis_processing') or {}
+                    if state.get('failure_category') == 'transient_provider' and int(state.get('attempts') or 0) < 3:
+                        raise ValueError('Transient analysis failure; bounded recovery will retry retained evidence')
             # Immutable artifact GET; this path never submits a telephone call.
             # GET only, immutable call ID; no dial/submit action on this path.
             transcript = client.get_transcript(current.provider_call_id)
@@ -495,6 +541,24 @@ def process_jobs(db, client, limit=10, now=None):
     return count
 
 
+def ensure_ai_report(db, campaign_id, request_id, client=None):
+    """Upgrade one selected saved call, never a campaign or an outbound action."""
+    data = detail(db, campaign_id, request_id)
+    if data.get("business") and not data["business"].get("requires_ai_report"):
+        return {"status":"done", "queued":False, "telephone_calls_created":0}
+    job = db.get(Job, request_id)
+    if job and job.status in {"pending","processing"}:
+        return {"status":job.status, "queued":False, "telephone_calls_created":0}
+    if job and job.status == "failed" and job.payload.get("business_target_version") == "business-2":
+        return {"status":"failed", "queued":False, "telephone_calls_created":0}
+    result = reprocess(db, campaign_id, request_id, client, regenerate=True)
+    job = db.get(Job, request_id)
+    job.payload = {**job.payload, "business_target_version":"business-2"}
+    job.fingerprint = digest(job.payload)
+    db.commit()
+    return {**result, "queued":True}
+
+
 def reprocess(
     db, campaign_id, request_id, client=None, regenerate=False, retranscribe=False
 ):
@@ -579,6 +643,7 @@ def cohort(
     min_quality=None,
     connection="",
     count_unit="attempts",
+    stage="",
 ):
     campaign(db, campaign_id)
     query = (
@@ -604,7 +669,7 @@ def cohort(
     ):
         if not training(c):
             continue
-        if outcome and (not r or r.analysis["outcome"] != outcome):
+        if outcome and ((r.analysis["outcome"] if r else "unknown") != outcome):
             continue
         a = r.analysis if r else {}
         report = r.report if r else {}
@@ -628,7 +693,7 @@ def cohort(
         ):
             continue
         if question_topic and not any(
-            q["topic"] == question_topic
+            question_group(q["topic"]) == question_group(question_topic)
             for q in a.get("intelligence", {}).get("questions", [])
         ):
             continue
@@ -642,11 +707,27 @@ def cohort(
         if min_quality is not None and (score is None or score < min_quality):
             continue
         answered, seconds = operational(op)
+        if stage:
+            reached = answered
+            stages = {"attempts": True, "connected": reached}
+            for key, ok in (
+                ("identity_confirmed", a.get("identity_status") == "confirmed"),
+                ("permission_granted", a.get("permission_status") == "granted"),
+                ("orientation_attended", a.get("orientation_attendance") == "yes"),
+                ("invitation_started", report.get("invitation_status") in {"partial", "completed"}),
+                ("invitation_completed", report.get("invitation_status") == "completed"),
+            ):
+                reached = reached and ok
+                stages[key] = reached
+            early_exit = bool(a.get("callback_request")) or a.get("training_declined") == "yes" or a.get("attendance_availability") == "unavailable" or (r.provenance.get("runtime_exit") if r else None) in {"stop", "busy", "do_not_contact"}
+            stages["eligible_for_invitation"] = stages["orientation_attended"] and (stages["invitation_started"] or not early_exit)
+            if not stages.get(stage, False):
+                continue
         if connection and connection != (
             "connected"
             if answered
             else "unanswered"
-            if op.get("disposition")
+            if (op.get("disposition") or c.status)
             in {"no_answer", "not_answered", "busy", "missed", "timeout"}
             else "unknown"
         ):
@@ -748,8 +829,14 @@ def detail(db, campaign_id, request_id):
     r = db.get(Revision, head.revision_id) if head else None
     lead = db.get(Lead, current.lead_id)
     job = db.get(Job, request_id)
+    business = business_view(r.analysis, r.report, r.transcript) if r else None
+    if business is not None and r.analysis.get("do_not_contact"):
+        business["suppression_status"] = "active" if lead.do_not_contact else "not_applied"
     return {
         **row_view(current, r, job, lead),
+        "business": business,
+        "can_reprocess": current.status in TERMINAL and db.get(Tombstone, request_id) is None,
+        "duration_seconds": operational(r.provenance.get("operational", {}) if r else (job.payload if job else {}))[1],
         "analysis": r.analysis if r else None,
         "validation": r.report if r else None,
         "transcript": r.transcript if r else None,
@@ -772,6 +859,7 @@ def detail(db, campaign_id, request_id):
 def overview(db, campaign_id, **filters):
     rows = cohort(db, campaign_id, **filters)
     outcomes = Counter()
+    conversation_outcomes = Counter()
     processing = Counter()
     components = {p: Counter() for p in PARTS}
     topics = {}
@@ -794,14 +882,29 @@ def overview(db, campaign_id, **filters):
     durations = []
     artifact_states = Counter()
     recognition_uncertain = 0
+    stage_calls = defaultdict(list)
+    outcome_calls = defaultdict(list)
+    telephony = Counter()
+    concern_calls = defaultdict(set)
+    concern_recipients = defaultdict(set)
+    follow_up = []
+    component_calls = defaultdict(list)
+    component_evidence = defaultdict(list)
+    eligible_count = 0
     for c, r, j, lead in rows:
         processing[j.status if j else "not_queued"] += 1
         unique["attempts"].add(c.lead_id)
         op = r.provenance.get("operational", {}) if r else (j.payload if j else {})
         answered, seconds = operational(op)
+        stage_calls["attempts"].append(c.request_id)
+        if not answered:
+            disposition = op.get("disposition") or (c.status if c.status in {"no_answer", "not_answered", "busy", "cancelled", "canceled"} else "connection_failure" if c.status == "failed" else "unknown")
+            telephony[disposition] += 1
         if answered:
+            stage_calls["connected"].append(c.request_id)
             connected += 1
             unique["connected"].add(c.lead_id)
+        days[c.created_at.replace(tzinfo=timezone.utc).astimezone(REPORTING_ZONE).date().isoformat()]["connected"] += int(answered)
         if seconds is not None:
             duration += seconds
             duration_n += 1
@@ -811,15 +914,27 @@ def overview(db, campaign_id, **filters):
             artifact_states[
                 kind + ":" + str(artifacts.get(kind, {}).get("state", "unknown"))
             ] += 1
-        day = c.created_at.date().isoformat()
+        day = c.created_at.replace(tzinfo=timezone.utc).astimezone(REPORTING_ZONE).date().isoformat()
         days[day]["attempts"] += 1
         if not r:
             outcomes["unknown"] += 1
+            if answered:
+                conversation_outcomes["unknown"] += 1
             continue
         a = r.analysis
         info = a["intelligence"]
         report = r.report
         outcomes[a["outcome"]] += 1
+        if answered:
+            conversation_outcomes[a["outcome"]] += 1
+        outcome_calls[a["outcome"]].append(c.request_id)
+        if answered and a["identity_status"] == "confirmed":
+            unique["identity_reached"].add(c.lead_id)
+        if a.get("callback_request"):
+            follow_up.append({"request_id": c.request_id, "kind": "callback_requested", "status": "requested", "scheduled": False})
+        if a.get("do_not_contact") or a["outcome"] == "do_not_contact":
+            # Conversation acknowledgment cannot establish persisted suppression.
+            follow_up.append({"request_id": c.request_id, "kind": "contact_suppression", "status": "completed" if lead.do_not_contact else "pending", "scheduled": False})
         for field in (
             "identity_status",
             "permission_status",
@@ -857,31 +972,52 @@ def overview(db, campaign_id, **filters):
             eligible = eligible and ok
             if eligible:
                 funnel[key] += 1
+                stage_calls[key].append(c.request_id)
                 unique[key].add(c.lead_id)
         early_exit = (
             bool(a.get("callback_request"))
             or a.get("training_declined") == "yes"
+            or a.get("attendance_availability") == "unavailable"
             or runtime.get("exit_reason") in {"stop", "busy", "do_not_contact"}
         )
-        if answered and all(requirements[:3]) and (requirements[3] or not early_exit):
+        invitation_eligible = answered and all(requirements[:3]) and (requirements[3] or not early_exit)
+        if invitation_eligible:
+            eligible_count += 1
             funnel["eligible_for_invitation"] += 1
             unique["eligible_for_invitation"].add(c.lead_id)
-        for component in report["components"]:
-            components[component["part"]][component["status"]] += 1
+        if invitation_eligible:
+            for component in report["components"]:
+                components[component["part"]][component["status"]] += 1
+                if component.get("content_status", component["status"]) in {"missing", "partial", "incorrect"}:
+                    component_calls[component["part"]].append(c.request_id)
+                    if len(component_evidence[component["part"]]) < 2:
+                        component_evidence[component["part"]].append({"content_status": component.get("content_status", component["status"]), "delivery_status": component["status"]})
         for q in info["questions"]:
             if q["repeat_reason"] == "transcription_duplication":
                 continue
             topic = topics.setdefault(
-                q["topic"],
+                question_group(q["topic"]),
                 {
                     "questions": 0,
                     "recipients": set(),
+                    "calls": set(),
+                    "unresolved_calls": set(),
+                    "seen": set(),
+                    "subtopics": Counter(),
                     "states": Counter(),
                     "examples": [],
                     "repeats": 0,
                     "days": defaultdict(Counter),
                 },
             )
+            question_key = (c.request_id, q["turn_index"], q["quote"])
+            if question_key in topic["seen"]:
+                continue
+            topic["seen"].add(question_key)
+            topic["calls"].add(c.request_id)
+            if q["status"] != "correct":
+                topic["unresolved_calls"].add(c.request_id)
+            topic["subtopics"][q["topic"]] += 1
             topic["questions"] += 1
             topic["recipients"].add(c.lead_id)
             topic["states"][q["status"]] += 1
@@ -899,11 +1035,15 @@ def overview(db, campaign_id, **filters):
                             q["english_meaning"], lead.name
                         ),
                         "answer_status": q["status"],
+                        "answer_quote": q.get("answer_quote", ""),
+                        "answer_summary": next((answer["summary"] for answer in info.get("business", {}).get("answers", []) if answer["question_id"] == q["id"]), ""),
                     }
                 )
         for s in info["statements"]:
             if s["kind"] == "concern":
                 concerns[s["topic"]] += 1
+                concern_calls[s["topic"]].add(c.request_id)
+                concern_recipients[s["topic"]].add(c.lead_id)
                 if len(concern_examples[s["topic"]]) < 3:
                     concern_examples[s["topic"]].append(
                         {
@@ -961,12 +1101,17 @@ def overview(db, campaign_id, **filters):
     attempts = len(rows)
     analyzed = sum(r is not None for _, r, _, _ in rows)
     topic_rows = []
-    for name, t in sorted(topics.items(), key=lambda item: -item[1]["questions"]):
+    for name, t in sorted(topics.items(), key=lambda item: (-item[1]["questions"], -(item[1]["questions"] - item[1]["states"]["correct"]), item[0])):
         topic_rows.append(
             {
                 "topic": name,
                 "questions": t["questions"],
                 "unique_recipients": len(t["recipients"]),
+                "calls": len(t["calls"]),
+                "call_ids": sorted(t["calls"]),
+                "unresolved_calls": len(t["unresolved_calls"]),
+                "unresolved": t["questions"] - t["states"]["correct"],
+                "subtopics": dict(t["subtopics"]),
                 "answer_states": dict(t["states"]),
                 "resolution_rate": rate(t["states"]["correct"], t["questions"]),
                 "repeats": t["repeats"],
@@ -991,13 +1136,13 @@ def overview(db, campaign_id, **filters):
         if duration_n
         else None,
         "duration_observations": duration_n,
-        "callback_requests": outcomes["callback_requested"],
+        "callback_requests": sum(bool(r and r.analysis.get("callback_request")) for _, r, _, _ in rows),
         "do_not_contact": outcomes["do_not_contact"],
         "stopped": outcomes["stop_requested"],
         "busy": outcomes["busy"],
         "training_declined": independent["training_declined"]["yes"],
         "voluntary_unavailable": independent["attendance_availability"]["unavailable"],
-        "partial_invitations": outcomes["training_invitation_partial"],
+        "partial_invitations": sum(r is not None and r.report.get("invitation_status") == "partial" for _, r, _, _ in rows),
         "technical_failures": sum(c.status == "failed" for c, _, _, _ in rows),
         "processing_failures": processing["failed"],
         "median_measured_duration_seconds": statistics.median(durations)
@@ -1005,11 +1150,17 @@ def overview(db, campaign_id, **filters):
         else None,
         "total_measured_duration_seconds": sum(durations),
         "unanswered": sum(
-            (j.payload if j else {}).get("disposition")
+            ((r.provenance.get("operational", {}) if r else j.payload if j else {}).get("disposition") or c.status)
             in {"no_answer", "not_answered", "missed", "timeout"}
             for c, r, j, lead in rows
         ),
-        "unique_recipients_reached": len(unique["connected"]),
+        "unique_recipients_reached": len(unique["identity_reached"]),
+        "recipient_reach_rate": rate(len(unique["identity_reached"]), len(unique["attempts"])),
+        "orientation_confirmed": funnel["orientation_attended"],
+        "complete_invitations": funnel["invitation_completed"],
+        "eligible_invitation_opportunities": eligible_count,
+        "unique_complete_invitations": len(unique["invitation_completed"]),
+        "unknown_invitation_delivery": sum(r is not None and r.report.get("invitation_status") == "unknown" for _, r, _, _ in rows),
         "incomplete_conversations": outcomes["incomplete"],
         "recognition_uncertainty_calls": recognition_uncertain,
         "sufficient_delivery_evidence": sum(
@@ -1029,15 +1180,20 @@ def overview(db, campaign_id, **filters):
         "version": VERSION,
         "scope": {
             "campaign_id": campaign_id,
+            "analytics_version": VERSION,
             **{
                 k: v.isoformat() if isinstance(v, datetime) else v
                 for k, v in filters.items()
+                if v is not None and v != ""
+                and not (k in {"needs_review", "critical_violation"} and v is False)
+                and not (k == "count_unit" and v == "attempts")
             },
         },
         "data_version": digest(
             [
                 (
                     c.request_id,
+                    c.status,
                     r.id if r else None,
                     j.generation if j else 0,
                     j.status if j else None,
@@ -1047,15 +1203,25 @@ def overview(db, campaign_id, **filters):
         ),
         "metrics": metrics,
         "unique_recipients_by_stage": {k: len(v) for k, v in unique.items()},
-        "funnel": dict(funnel),
+        "funnel": {"attempts": attempts, **{k: v for k, v in funnel.items() if k != "eligible_for_invitation"}},
+        "stage_calls": dict(stage_calls),
+        "outcome_calls": dict(outcome_calls),
+        "telephony_outcomes": dict(telephony),
+        "follow_up": follow_up,
+        "reporting_timezone": "Africa/Addis_Ababa",
+        "source_revisions": {c.request_id: r.id if r else None for c, r, _, _ in rows},
         "outcomes": dict(outcomes),
+        "conversation_outcomes": dict(conversation_outcomes),
         "processing": dict(processing),
         "components": {
-            k: {**dict(v), "unprocessed": attempts - analyzed}
+            k: {**dict(v), "unprocessed": attempts - analyzed, "eligible": eligible_count}
             for k, v in components.items()
         },
         "topics": topic_rows,
         "concerns": dict(concerns),
+        "concern_counts": {k: {"statements": v, "calls": len(concern_calls[k]), "recipients": len(concern_recipients[k])} for k, v in concerns.items()},
+        "component_calls": dict(component_calls),
+        "component_evidence": dict(component_evidence),
         "independent_facts": {k: dict(v) for k, v in independent.items()},
         "terminal_reasons": dict(terminal_reasons),
         "artifact_states": dict(artifact_states),
@@ -1089,12 +1255,11 @@ def overview(db, campaign_id, **filters):
             "count_unit": "Attempts includes all matching request IDs. Recipients selects the latest matching attempt per stable lead ID across every report and export.",
             "completion": "All ten components correct and matched to transport delivery; this is not attendance.",
             "quality": "Weighted applicable evidence only; no pronunciation or native accent claims.",
+            "recipient_reach": "Distinct intended lead IDs with trusted connection and confirmed identity across all selected attempts; connecting to a wrong person is not reach.",
+            "rates": "Connection: connected / selected attempts. Recipient reach: identity-confirmed unique recipients / targeted unique recipients. Completion: complete / eligible invitation opportunities. Coverage: validated heads / all selected attempts, including unprocessed calls. Zero denominators are unavailable.",
+            "components": "Only eligible invitation opportunities. Unknown delivery is uncertainty, not confirmed omission. Unprocessed is tracked separately and cannot establish eligibility.",
         },
-        "limitations": [
-            "Unprocessed attempts remain in denominators and unknown outcomes.",
-            "Transport output is not proof of hearing.",
-            "No verified native-speaker audio assessment.",
-        ],
+        "limitations": (["Analysis covers only a subset of selected attempts. Unprocessed calls remain in denominators and unknown outcomes."] if analyzed < attempts else []) + ["Transport output is not proof of hearing."],
     }
 
 
@@ -1146,11 +1311,27 @@ def summary(db, campaign_id, refresh=False, **filters):
         }
     )
     existing = db.get(Snapshot, sid)
+    previous = db.scalars(select(Snapshot).where(
+        Snapshot.campaign_id == campaign_id, Snapshot.scope_hash == scope_hash,
+        Snapshot.id != sid, Snapshot.state == "ready",
+    ).order_by(Snapshot.created_at.desc())).first()
+    # A previous report is reusable only for the same filters and surviving sources.
+    if previous and (previous.payload.get("prompt", {}).get("version") != p["version"] or not set(previous.payload.get("source_revisions", {})) <= set(data["source_revisions"])):
+        previous = None
+    if previous:
+        try:
+            validate_narrative(previous.payload["narrative"], previous.payload)
+        except (ValueError, KeyError, TypeError):
+            previous = None
+    if previous and not existing:
+        old = previous.payload.get("source_revisions", {})
+        corrected = any(key in old and old[key] is not None and old[key] != value for key, value in data["source_revisions"].items())
+        refresh = refresh or corrected or data["metrics"]["analyzed"] - previous.payload["metrics"].get("analyzed", 0) >= 10 or previous.payload.get("critical_violations") != data["critical_violations"]
     if not existing:
         # Bounded structured evidence only. No names, numbers, or raw transcripts.
         examples = []
         evidence_lookup = {}
-        for t in data["topics"][:12]:
+        for t in data["topics"][:20]:
             for i, e in enumerate(t["examples"][:2]):
                 ref = f"{t['topic']}:{i}"
                 examples.append(
@@ -1165,21 +1346,55 @@ def summary(db, campaign_id, refresh=False, **filters):
                     "request_id": e["request_id"],
                     "turn_index": e["turn_index"],
                 }
+        # Rare incidents and explicit concerns are never lost behind frequent topics.
+        for kind, groups in (("critical", data["critical_evidence"]), ("concern", data["concern_evidence"])):
+            for topic, items in groups.items():
+                for i, e in enumerate(items[:2]):
+                    ref = f"{kind}:{topic}:{i}"
+                    examples.append({"id": ref, "topic": topic, "kind": kind,
+                                     "meaning": e.get("english_meaning", {"wrong_person_invitation": "Restricted training invitation information was disclosed after the caller denied being the intended recipient; this is a privacy incident, not merely a misdirected call.", "incorrect_training_fact": "Training information contradicted the approved campaign facts."}.get(topic, "Validated material incident: " + topic.replace("_", " ") + "; inspect authorized call evidence."))})
+                    evidence_lookup[ref] = {"request_id": e["request_id"], "turn_index": e["turn_index"]}
+        for part, ids in data["component_calls"].items():
+            for i, request_id in enumerate(ids[:2]):
+                ref = f"component:{part}:{i}"
+                examples.append({"id": ref, "topic": part, "kind": "component", "meaning": "Eligible invitation content assessment; content omission and unknown audio delivery are distinct.", **data["component_evidence"][part][i]})
+                evidence_lookup[ref] = {"request_id": request_id, "turn_index": None}
+        metric_catalog = dict(data["metrics"])
+        for topic in data["topics"]:
+            for key in ("questions", "calls", "unique_recipients", "unresolved", "unresolved_calls"):
+                metric_catalog[f"topic.{topic['topic']}.{key}"] = topic[key]
+        for key, counts in data["concern_counts"].items():
+            metric_catalog[f"concern.{key}.calls"] = counts["calls"]
+        for key, count in data["critical_violations"].items():
+            metric_catalog[f"critical.{key}"] = count
+        for part, ids in data["component_calls"].items():
+            metric_catalog[f"component.{part}.affected_calls"] = len(set(ids))
+        for outcome, count in data["outcomes"].items():
+            metric_catalog[f"outcome.{outcome}"] = count
+        for outcome, ids in data["outcome_calls"].items():
+            if outcome in {"wrong_person", "permission_declined", "orientation_not_attended", "callback_requested", "do_not_contact", "incomplete"}:
+                for i, request_id in enumerate(ids[:2]):
+                    ref = f"outcome:{outcome}:{i}"
+                    examples.append({"id": ref, "topic": outcome, "kind": "outcome", "meaning": "Validated primary outcome: " + outcome.replace("_", " ")})
+                    evidence_lookup[ref] = {"request_id": request_id, "turn_index": None}
         payload = {
             "state": "not_generated",
+            "source_revisions": data["source_revisions"],
+            "source_scope": data["scope"],
+            "metric_catalog": metric_catalog,
             "configured_model": configured_model,
             "prompt": p,
             "metrics": data["metrics"],
             "topics": [
-                {k: v for k, v in t.items() if k != "examples"}
+                {k: v for k, v in t.items() if k not in {"examples", "call_ids", "trends"}}
                 for t in data["topics"][:20]
             ],
-            "concerns": data["concerns"],
+            "concerns": data["concern_counts"],
             "critical_violations": data["critical_violations"],
             "examples": examples,
             "evidence_lookup": evidence_lookup,
             "components": data["components"],
-            "quality": data["quality"],
+            "quality": {},  # Evaluation scores are excluded from dashboard narratives.
             "narrative": None,
             "usage": {"provider_cost": None, "cost_status": "not_reported"},
             "limitations": data["limitations"],
@@ -1192,6 +1407,7 @@ def summary(db, campaign_id, refresh=False, **filters):
             payload=payload,
         )
         db.add(existing)
+    refresh = refresh and data["metrics"]["analyzed"] > 0
     if refresh and existing.payload["state"] not in {"pending", "processing"}:
         existing.state = "pending"
         existing.due_at = utcnow()
@@ -1220,16 +1436,23 @@ def summary(db, campaign_id, refresh=False, **filters):
                 "due_at": utcnow().isoformat(),
             }
             db.commit()
+    current_ready = existing.payload.get("narrative") is not None
+    displayed = existing if current_ready or not previous else previous
+    stale = displayed.id != sid
     return {
         "id": sid,
         "state": existing.payload["state"],
         "data_version": data["data_version"],
-        "stale": False,
+        "stale": stale,
+        "summary_scope": displayed.payload.get("source_scope", data["scope"]),
+        "summary_metrics": displayed.payload["metrics"],
+        "generated_at": displayed.payload.get("generated_at"),
+        "metric_catalog": displayed.payload.get("metric_catalog", displayed.payload["metrics"]),
         "created_at": existing.created_at.isoformat() + "Z",
-        "narrative": existing.payload.get("narrative"),
+        "narrative": displayed.payload.get("narrative"),
         "error": existing.payload.get("error"),
         "metrics": data["metrics"],
-        "evidence_lookup": existing.payload.get("evidence_lookup", {}),
+        "evidence_lookup": displayed.payload.get("evidence_lookup", {}),
         "limitations": existing.payload["limitations"],
         "usage": existing.payload["usage"],
     }
@@ -1242,7 +1465,7 @@ def validate_narrative(value, payload):
         "recommendations",
     }:
         raise ValueError("Invalid narrative structure")
-    metrics = set(payload["metrics"])
+    metrics = set(payload.get("metric_catalog", payload["metrics"]))
     evidence = {e["id"] for e in payload["examples"]}
 
     def prose(text):
@@ -1252,11 +1475,22 @@ def validate_narrative(value, payload):
             or re.search(r"[0-9\u1200-\u137f]", text)
         ):
             raise ValueError("Narrative must be English without numeric claims")
+        if re.search(r"\b(inadvertent(?:ly)?|accidental(?:ly)?|deliberate(?:ly)?|intentional(?:ly)?)\b", text, re.I):
+            raise ValueError("Do not infer intent or accidental causes from incident evidence")
 
     prose(value["executive_summary"])
+    strict = payload.get("prompt", {}).get("version") == "training-cross-call-4"
+    privacy_kinds = {"wrong_person_invitation", "unauthorized_disclosure", "private_information", "orientation_denial_invitation", "privacy"}
+    privacy_refs = {"critical." + kind for kind, count in payload.get("critical_violations", {}).items() if count > 0 and kind in privacy_kinds}
+    if strict and not privacy_refs:
+        for sentence in re.split(r"[.;]", value.get("executive_summary", "")):
+            if re.search(r"privacy|disclos", sentence, re.I) and not re.search(r"\b(no|without|not)\b.{0,70}(privacy|disclos)", sentence, re.I):
+                raise ValueError("Privacy claims require a validated disclosure incident; wrong person alone is not a privacy incident")
+    if not value["executive_summary"].strip() or len(value["executive_summary"].split()) > 120:
+        raise ValueError("Executive summary must be concise")
     for field, maximum, keys in (
-        ("findings", 8, {"topic", "observation", "metric_refs", "evidence_refs"}),
-        ("recommendations", 5, {"action", "reason", "metric_refs", "evidence_refs"}),
+        ("findings", 5, {"topic", "observation", "metric_refs", "evidence_refs"}),
+        ("recommendations", 3, {"action", "reason", "metric_refs", "evidence_refs"}),
     ):
         if not isinstance(value[field], list) or len(value[field]) > maximum:
             raise ValueError("Unbounded narrative")
@@ -1268,13 +1502,30 @@ def validate_narrative(value, payload):
             if (
                 not isinstance(refs, list)
                 or not refs
+                or not all(isinstance(ref, str) for ref in refs)
                 or not set(refs) <= metrics
                 or not isinstance(ev, list)
+                or not all(isinstance(ref, str) for ref in ev)
                 or not set(ev) <= evidence
+                or (payload.get("prompt", {}).get("version") == "training-cross-call-4" and not ev)
             ):
                 raise ValueError("Unknown narrative reference")
+            if strict:
+                text = " ".join(str(row[key]) for key in keys - {"metric_refs", "evidence_refs"})
+                if re.search(r"privacy|disclos", text, re.I) and not set(refs) & privacy_refs:
+                    raise ValueError("Privacy findings require matching validated critical incident references")
+                for reference in ev:
+                    pieces = reference.split(":")
+                    prefix = (pieces[0] + "." + pieces[1]) if pieces[0] in {"critical", "concern", "component", "outcome"} else "topic." + pieces[0]
+                    if not any(ref == prefix or ref.startswith(prefix + ".") for ref in refs):
+                        raise ValueError("Each evidence source needs its matching metric reference")
             for key in keys - {"metric_refs", "evidence_refs"}:
                 prose(row[key])
+    if strict:
+        covered = {ref for row in value["findings"] for ref in row["metric_refs"]}
+        required = {"critical." + kind for kind, count in payload.get("critical_violations", {}).items() if count > 0}
+        if not required <= covered:
+            raise ValueError("Material critical incidents must remain visible in grounded findings")
     return value
 
 
@@ -1336,9 +1587,10 @@ def process_summaries(db, provider=None, limit=2, now=None):
             else:
                 actual_provider = provider
             model_input = {
-                k: p[k]
+                k: p.get(k, p["metrics"] if k == "metric_catalog" else {})
                 for k in (
                     "metrics",
+                    "metric_catalog",
                     "topics",
                     "concerns",
                     "critical_violations",
@@ -1353,23 +1605,25 @@ def process_summaries(db, provider=None, limit=2, now=None):
                 raise ValueError("Narrative context exceeds limit")
             narrative = validate_narrative(
                 actual_provider.complete_json(
-                    system=p["prompt"]["instructions"], user=encoded
+                    system=p["prompt"]["instructions"] + ("\nPrevious output failed validation: " + p["validation_error"] + ". Correct that error and retain grounded content." if p.get("validation_error") else ""), user=encoded
                 ),
                 p,
             )
             final = {
                 **claimed,
                 "state": "ready",
+                "generated_at": utcnow().isoformat() + "Z",
                 "narrative": narrative,
                 "provider": getattr(actual_provider, "name", "unknown"),
                 "model": getattr(actual_provider, "model", "not_reported"),
             }
-        except Exception:
+        except Exception as exc:
             attempts = p.get("attempts", 0) + 1
             final = {
                 **claimed,
                 "state": "failed" if attempts >= 3 else "pending",
                 "attempts": attempts,
+                "validation_error": str(exc)[:200] if isinstance(exc, ValueError) else "Provider unavailable",
                 "due_at": (now + timedelta(seconds=60 * 2**attempts)).isoformat(),
                 "error": "Narrative generation unavailable or failed evidence validation. Deterministic metrics remain available.",
             }

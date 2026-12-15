@@ -469,7 +469,7 @@ from app.services import training_intelligence as training_reports
 def training_filters(start: datetime|None=None,end: datetime|None=None,outcome:str='',device:str='',source:str='',processing:str='',needs_review:bool=False,
         identity:Literal['','confirmed','wrong_person','unknown']='',permission:Literal['','granted','declined','unknown']='',orientation:Literal['','yes','no','unknown']='',invitation:Literal['','completed','partial','not_offered','unknown']='',assistant_version:int|None=Query(None,ge=1),prompt_version:str='',
         duration_min:float|None=Query(None,ge=0,le=86400),duration_max:float|None=Query(None,ge=0,le=86400),transcript_status:Literal['','available','partial','unavailable','unknown']='',
-        question_topic:str='',has_callback:bool|None=None,critical_violation:bool=False,min_quality:float|None=Query(None,ge=0,le=100),connection:Literal['','connected','unanswered','unknown']='',count_unit:str=Query('attempts',pattern='^(attempts|recipients)$')):
+        question_topic:str='',has_callback:bool|None=None,critical_violation:bool=False,min_quality:float|None=Query(None,ge=0,le=100),connection:Literal['','connected','unanswered','unknown']='',stage:Literal['','attempts','connected','identity_confirmed','permission_granted','orientation_attended','eligible_for_invitation','invitation_started','invitation_completed']='',count_unit:str=Query('attempts',pattern='^(attempts|recipients)$')):
     def naive(value):
         if value is None:return None
         if value.tzinfo is None:raise HTTPException(422,'Dates require an explicit time zone')
@@ -481,7 +481,7 @@ def training_filters(start: datetime|None=None,end: datetime|None=None,outcome:s
     return dict(start=start,end=end,outcome=outcome,device=device,source=source,processing=processing,needs_review=needs_review,
         identity=identity,permission=permission,orientation=orientation,invitation=invitation,assistant_version=assistant_version,prompt_version=prompt_version,
         duration_min=duration_min,duration_max=duration_max,transcript_status=transcript_status,question_topic=question_topic,has_callback=has_callback,
-        critical_violation=critical_violation,min_quality=min_quality,connection=connection,count_unit=count_unit)
+        critical_violation=critical_violation,min_quality=min_quality,connection=connection,count_unit=count_unit,stage=stage)
 
 
 @router.get('/campaigns/{campaign_id}/training/overview')
@@ -497,6 +497,11 @@ def training_calls(campaign_id:str,offset:int=Query(0,ge=0),limit:int=Query(25,g
 @router.get('/campaigns/{campaign_id}/training/calls/{request_id}')
 def training_detail(campaign_id:str,request_id:str,db:Session=Depends(get_db)):
     return operation(training_reports.detail,db,campaign_id,request_id)
+
+
+@router.post('/campaigns/{campaign_id}/training/calls/{request_id}/ai-report')
+def training_ai_report(campaign_id:str,request_id:str,db:Session=Depends(get_db),client:TeleExpertClient=Depends(provider_client)):
+    return operation(training_reports.ensure_ai_report,db,campaign_id,request_id,client)
 
 
 @router.post('/campaigns/{campaign_id}/training/calls/{request_id}/reprocess')
@@ -518,8 +523,8 @@ def training_summary_refresh(campaign_id:str,filters:dict=Depends(training_filte
 def training_export(campaign_id:str,format:str=Query('csv',pattern='^(csv|xlsx)$'),filters:dict=Depends(training_filters),db:Session=Depends(get_db)):
     import csv,io
     rows=operation(training_reports.cohort,db,campaign_id,**filters)
-    headers=['Request ID','Recipient ID','Recipient','Created at UTC','Call status','Outcome','Identity','Orientation','Invitation','Availability','Summary','Processing','Revision','Quality score','Coverage','Critical violations']
-    keys=['request_id','recipient_id','recipient','created_at','status','outcome','identity','orientation','invitation','availability','summary','processing','revision','quality_score','quality_coverage','critical_violations']
+    headers=['Request ID','Recipient ID','Recipient','Created at UTC','Call status','Outcome','Identity','Orientation','Invitation','Availability','Summary','Processing','Revision','Critical violations']
+    keys=['request_id','recipient_id','recipient','created_at','status','outcome','identity','orientation','invitation','availability','summary','processing','revision','critical_violations']
     # Spreadsheet formula injection protection, including untrusted recipient names.
     def safe(v):
         if isinstance(v,str)and v.lstrip().startswith(('=','+','-','@')):return "'"+v

@@ -275,7 +275,35 @@ class DetailedTrainingSummary(StrictRecord):
     uncertainties: str = Field(max_length=2000)
 
 
+class BusinessAnswer(StrictRecord):
+    question_id: str = Field(max_length=80)
+    summary: str = Field(max_length=500)
+    status: str = Field(max_length=50)
+
+
+class BusinessAction(StrictRecord):
+    action: Literal["review_callback", "verify_answer", "review_invitation", "review_violation", "review_recognition"]
+    source_index: int = Field(ge=-1)
+    text: str | None = Field(default=None, max_length=500)
+
+
+class BusinessFinding(StrictRecord):
+    source: Literal["statement", "question", "component", "violation", "callback", "recognition", "contact_preference"]
+    source_index: int = Field(ge=-1)
+    text: str = Field(min_length=1, max_length=700)
+
+
+class TrainingBusiness(StrictRecord):
+    version: Literal["business-1", "business-2"]
+    summary: str = Field(max_length=700)
+    basis: dict[str, str]
+    findings: list[BusinessFinding] | None = Field(default=None, max_length=20)
+    answers: list[BusinessAnswer] = Field(max_length=40)
+    follow_up: list[BusinessAction] = Field(max_length=12)
+
+
 class TrainingIntelligence(StrictRecord):
+    business: TrainingBusiness | None = None
     short_summary: str = Field(max_length=2000)
     detailed_summary: DetailedTrainingSummary
     questions: list[TrainingQuestion] = Field(max_length=40)

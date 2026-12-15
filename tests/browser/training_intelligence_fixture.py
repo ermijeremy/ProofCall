@@ -17,6 +17,7 @@ from app.services import training_intelligence as reports
 from pathlib import Path
 import httpx
 import json
+import os
 import uvicorn
 
 settings.recruitment_operator_token = TOKEN
@@ -30,6 +31,14 @@ engine = create_engine(
 Base.metadata.create_all(engine)
 factory = sessionmaker(engine)
 provider = Provider()
+# Valid synthetic silence tests media loading without using customer recordings.
+import io
+import wave
+buffer = io.BytesIO()
+with wave.open(buffer, "wb") as audio:
+    audio.setnchannels(1); audio.setsampwidth(2); audio.setframerate(16000)
+    audio.writeframes(b"\x00\x00" * 32000)
+provider.audio = buffer.getvalue()
 remote = TeleExpertClient(
     base_url="https://teleexpert.test",
     api_key="FAKE_PROVIDER",
@@ -39,8 +48,11 @@ remote = TeleExpertClient(
     ),
 )
 data = json.loads(Path("tests/fixtures/training_intelligence_success.json").read_text())
+generated = json.loads(Path("tests/fixtures/training_business_generated_v2.json").read_text()) if os.getenv("TRAINING_BROWSER_BUSINESS") else []
 with factory() as db:
     for i in range(27):
+        if generated:
+            data = generated[i % len(generated)]
         c = make_call(db, remote, data, lead=f"recipient-{i}")
         attach(provider, c, data)
         queue(db, c, data)
@@ -56,6 +68,31 @@ with factory() as db:
         call.campaign_snapshot = {**call.campaign_snapshot, "revision": 1}
     db.commit()
     reports.process_jobs(db, remote, limit=100)
+
+if os.getenv("TRAINING_BROWSER_SUMMARY") == "ai":
+    # Opt-in: only the synthetic fixture is summarized; no live database is used.
+    from app.intelligence.providers.gemini import GeminiProvider
+    from datetime import timedelta
+    with factory() as db:
+        reports.summary(db, "training-test", refresh=True)
+        for attempt in range(3):
+            reports.process_summaries(db, GeminiProvider(), now=reports.utcnow()+timedelta(minutes=10*attempt))
+            if reports.summary(db, "training-test")["state"] == "ready":
+                break
+
+if os.getenv("TRAINING_BROWSER_SUMMARY") == "ready":
+    original_summary = reports.summary
+
+    def ready_summary(*args, **kwargs):
+        payload = original_summary(*args, **kwargs)
+        payload.update(state="ready", generated_at="2026-12-15T09:00:00Z", summary_metrics=payload["metrics"], narrative={
+            "executive_summary": "Synthetic campaign summary for browser layout checks.",
+            "findings": [{"topic": "Conversation results", "observation": "Review the individual calls for each recorded outcome.", "evidence_refs": [], "metric_refs": ["attempts"]}],
+            "recommendations": [{"action": "Review calls needing attention", "reason": "Check the saved conversation before deciding on a follow-up."}],
+        })
+        return payload
+
+    reports.summary = ready_summary
 app = FastAPI()
 app.mount("/static", StaticFiles(directory="app/dashboard/static"), name="static")
 for router in (

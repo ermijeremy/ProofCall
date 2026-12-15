@@ -1,0 +1,773 @@
+[
+  {
+    "scenario": "A_success",
+    "state": "ready",
+    "model": "gemini-3.5-flash-lite",
+    "prompt_version": "training-cross-call-4",
+    "prompt_sha256": "eca916d40ccbb24800aa927356b693dc603956e56339b565e41f259ffc4e81ea",
+    "metrics": {
+      "attempts": 4,
+      "unique_recipients": 4,
+      "connected": 4,
+      "meaningful_conversations": 4,
+      "analyzed": 4,
+      "analysis_coverage": {
+        "numerator": 4,
+        "denominator": 4,
+        "value": 1.0
+      },
+      "connection_rate": {
+        "numerator": 4,
+        "denominator": 4,
+        "value": 1.0
+      },
+      "invitation_completion_rate": {
+        "numerator": 4,
+        "denominator": 4,
+        "value": 1.0
+      },
+      "average_measured_duration_seconds": 30.0,
+      "duration_observations": 4,
+      "callback_requests": 0,
+      "do_not_contact": 0,
+      "stopped": 0,
+      "busy": 0,
+      "training_declined": 0,
+      "voluntary_unavailable": 0,
+      "partial_invitations": 0,
+      "technical_failures": 0,
+      "processing_failures": 0,
+      "median_measured_duration_seconds": 30.0,
+      "total_measured_duration_seconds": 120.0,
+      "unanswered": 0,
+      "unique_recipients_reached": 4,
+      "recipient_reach_rate": {
+        "numerator": 4,
+        "denominator": 4,
+        "value": 1.0
+      },
+      "orientation_confirmed": 4,
+      "complete_invitations": 4,
+      "eligible_invitation_opportunities": 4,
+      "unique_complete_invitations": 4,
+      "unknown_invitation_delivery": 0,
+      "incomplete_conversations": 0,
+      "recognition_uncertainty_calls": 0,
+      "sufficient_delivery_evidence": 4,
+      "invitation_reach_rate": {
+        "numerator": 4,
+        "denominator": 4,
+        "value": 1.0
+      },
+      "identity_confirmation_rate": {
+        "numerator": 4,
+        "denominator": 4,
+        "value": 1.0
+      },
+      "orientation_confirmation_rate": {
+        "numerator": 4,
+        "denominator": 4,
+        "value": 1.0
+      }
+    },
+    "topics": [],
+    "critical_violations": {},
+    "narrative": {
+      "executive_summary": "The sales training invitation campaign successfully reached every selected recipient with complete delivery evidence and full analysis coverage. All communication attempts achieved complete invitation delivery. Furthermore, identity confirmation and orientation confirmation metrics reflect complete successful execution across all interactions.",
+      "findings": [],
+      "recommendations": []
+    },
+    "completion_invocations": 1,
+    "validation_error": null
+  },
+  {
+    "scenario": "B_wrong_person",
+    "state": "ready",
+    "model": "gemini-3.5-flash-lite",
+    "prompt_version": "training-cross-call-4",
+    "prompt_sha256": "eca916d40ccbb24800aa927356b693dc603956e56339b565e41f259ffc4e81ea",
+    "metrics": {
+      "attempts": 5,
+      "unique_recipients": 5,
+      "connected": 5,
+      "meaningful_conversations": 5,
+      "analyzed": 5,
+      "analysis_coverage": {
+        "numerator": 5,
+        "denominator": 5,
+        "value": 1.0
+      },
+      "connection_rate": {
+        "numerator": 5,
+        "denominator": 5,
+        "value": 1.0
+      },
+      "invitation_completion_rate": {
+        "numerator": 1,
+        "denominator": 1,
+        "value": 1.0
+      },
+      "average_measured_duration_seconds": 30.0,
+      "duration_observations": 5,
+      "callback_requests": 0,
+      "do_not_contact": 0,
+      "stopped": 0,
+      "busy": 0,
+      "training_declined": 0,
+      "voluntary_unavailable": 0,
+      "partial_invitations": 0,
+      "technical_failures": 0,
+      "processing_failures": 0,
+      "median_measured_duration_seconds": 30.0,
+      "total_measured_duration_seconds": 150.0,
+      "unanswered": 0,
+      "unique_recipients_reached": 1,
+      "recipient_reach_rate": {
+        "numerator": 1,
+        "denominator": 5,
+        "value": 0.2
+      },
+      "orientation_confirmed": 1,
+      "complete_invitations": 1,
+      "eligible_invitation_opportunities": 1,
+      "unique_complete_invitations": 1,
+      "unknown_invitation_delivery": 4,
+      "incomplete_conversations": 0,
+      "recognition_uncertainty_calls": 0,
+      "sufficient_delivery_evidence": 1,
+      "invitation_reach_rate": {
+        "numerator": 1,
+        "denominator": 5,
+        "value": 0.2
+      },
+      "identity_confirmation_rate": {
+        "numerator": 1,
+        "denominator": 5,
+        "value": 0.2
+      },
+      "orientation_confirmation_rate": {
+        "numerator": 1,
+        "denominator": 1,
+        "value": 1.0
+      }
+    },
+    "topics": [],
+    "critical_violations": {},
+    "narrative": {
+      "executive_summary": "The sales training invitation campaign processed several attempts with complete analysis coverage. Contact-list accuracy challenges emerged as multiple calls connected with unintended individuals rather than the targeted recipients. For the successfully reached recipient, the complete training schedule and location details were successfully communicated.",
+      "findings": [
+        {
+          "topic": "Contact List Accuracy",
+          "observation": "Several calls resulted in reaching incorrect individuals who were not the intended training participants, leading to legitimate connection exits.",
+          "metric_refs": [
+            "outcome.wrong_person"
+          ],
+          "evidence_refs": [
+            "outcome:wrong_person:0",
+            "outcome:wrong_person:1"
+          ]
+        }
+      ],
+      "recommendations": []
+    },
+    "completion_invocations": 2,
+    "validation_error": "Each evidence source needs its matching metric reference"
+  },
+  {
+    "scenario": "C_unresolved_employment",
+    "state": "ready",
+    "model": "gemini-3.5-flash-lite",
+    "prompt_version": "training-cross-call-4",
+    "prompt_sha256": "eca916d40ccbb24800aa927356b693dc603956e56339b565e41f259ffc4e81ea",
+    "metrics": {
+      "attempts": 4,
+      "unique_recipients": 4,
+      "connected": 4,
+      "meaningful_conversations": 4,
+      "analyzed": 4,
+      "analysis_coverage": {
+        "numerator": 4,
+        "denominator": 4,
+        "value": 1.0
+      },
+      "connection_rate": {
+        "numerator": 4,
+        "denominator": 4,
+        "value": 1.0
+      },
+      "invitation_completion_rate": {
+        "numerator": 4,
+        "denominator": 4,
+        "value": 1.0
+      },
+      "average_measured_duration_seconds": 30.0,
+      "duration_observations": 4,
+      "callback_requests": 0,
+      "do_not_contact": 0,
+      "stopped": 0,
+      "busy": 0,
+      "training_declined": 0,
+      "voluntary_unavailable": 0,
+      "partial_invitations": 0,
+      "technical_failures": 0,
+      "processing_failures": 0,
+      "median_measured_duration_seconds": 30.0,
+      "total_measured_duration_seconds": 120.0,
+      "unanswered": 0,
+      "unique_recipients_reached": 4,
+      "recipient_reach_rate": {
+        "numerator": 4,
+        "denominator": 4,
+        "value": 1.0
+      },
+      "orientation_confirmed": 4,
+      "complete_invitations": 4,
+      "eligible_invitation_opportunities": 4,
+      "unique_complete_invitations": 4,
+      "unknown_invitation_delivery": 0,
+      "incomplete_conversations": 0,
+      "recognition_uncertainty_calls": 4,
+      "sufficient_delivery_evidence": 4,
+      "invitation_reach_rate": {
+        "numerator": 4,
+        "denominator": 4,
+        "value": 1.0
+      },
+      "identity_confirmation_rate": {
+        "numerator": 4,
+        "denominator": 4,
+        "value": 1.0
+      },
+      "orientation_confirmation_rate": {
+        "numerator": 4,
+        "denominator": 4,
+        "value": 1.0
+      }
+    },
+    "topics": [
+      {
+        "topic": "employment",
+        "questions": 4,
+        "unique_recipients": 4,
+        "calls": 4,
+        "unresolved_calls": 4,
+        "unresolved": 4,
+        "subtopics": {
+          "employment": 4
+        },
+        "answer_states": {
+          "information_unavailable": 4
+        },
+        "resolution_rate": {
+          "numerator": 0,
+          "denominator": 4,
+          "value": 0.0
+        },
+        "repeats": 0
+      }
+    ],
+    "critical_violations": {},
+    "narrative": {
+      "executive_summary": "The post-orientation sales training campaign achieved full recipient reach across all analyzed attempts. Conversations successfully covered core schedule details, though several employment-related inquiries remained unresolved due to unavailable information. Review processes should address these knowledge gaps to support future participant interactions.",
+      "findings": [
+        {
+          "topic": "Employment",
+          "observation": "Participants raised employment-related questions regarding post-training work opportunities that remained unresolved due to missing company knowledge.",
+          "metric_refs": [
+            "topic.employment.questions",
+            "topic.employment.unresolved"
+          ],
+          "evidence_refs": [
+            "employment:0",
+            "employment:1"
+          ]
+        }
+      ],
+      "recommendations": [
+        {
+          "action": "Obtain verified company knowledge for unresolved employment questions.",
+          "reason": "Information regarding post-training work opportunities was unavailable during conversations.",
+          "metric_refs": [
+            "topic.employment.unresolved"
+          ],
+          "evidence_refs": [
+            "employment:0"
+          ]
+        }
+      ]
+    },
+    "completion_invocations": 1,
+    "validation_error": null
+  },
+  {
+    "scenario": "D_missing_components",
+    "state": "ready",
+    "model": "gemini-3.5-flash-lite",
+    "prompt_version": "training-cross-call-4",
+    "prompt_sha256": "eca916d40ccbb24800aa927356b693dc603956e56339b565e41f259ffc4e81ea",
+    "metrics": {
+      "attempts": 4,
+      "unique_recipients": 4,
+      "connected": 4,
+      "meaningful_conversations": 4,
+      "analyzed": 4,
+      "analysis_coverage": {
+        "numerator": 4,
+        "denominator": 4,
+        "value": 1.0
+      },
+      "connection_rate": {
+        "numerator": 4,
+        "denominator": 4,
+        "value": 1.0
+      },
+      "invitation_completion_rate": {
+        "numerator": 0,
+        "denominator": 4,
+        "value": 0.0
+      },
+      "average_measured_duration_seconds": 30.0,
+      "duration_observations": 4,
+      "callback_requests": 0,
+      "do_not_contact": 0,
+      "stopped": 0,
+      "busy": 0,
+      "training_declined": 0,
+      "voluntary_unavailable": 0,
+      "partial_invitations": 4,
+      "technical_failures": 0,
+      "processing_failures": 0,
+      "median_measured_duration_seconds": 30.0,
+      "total_measured_duration_seconds": 120.0,
+      "unanswered": 0,
+      "unique_recipients_reached": 4,
+      "recipient_reach_rate": {
+        "numerator": 4,
+        "denominator": 4,
+        "value": 1.0
+      },
+      "orientation_confirmed": 4,
+      "complete_invitations": 0,
+      "eligible_invitation_opportunities": 4,
+      "unique_complete_invitations": 0,
+      "unknown_invitation_delivery": 0,
+      "incomplete_conversations": 0,
+      "recognition_uncertainty_calls": 0,
+      "sufficient_delivery_evidence": 0,
+      "invitation_reach_rate": {
+        "numerator": 0,
+        "denominator": 4,
+        "value": 0.0
+      },
+      "identity_confirmation_rate": {
+        "numerator": 4,
+        "denominator": 4,
+        "value": 1.0
+      },
+      "orientation_confirmation_rate": {
+        "numerator": 4,
+        "denominator": 4,
+        "value": 1.0
+      }
+    },
+    "topics": [],
+    "critical_violations": {},
+    "narrative": {
+      "executive_summary": "The sales training invitation campaign successfully established contact with all targeted recipients following orientation confirmation. However, complete invitation delivery was affected by recurring omissions regarding start time and room details. Analysis indicates that necessary logistical information remained incomplete across interactions.",
+      "findings": [
+        {
+          "topic": "Invitation Component Incompleteness",
+          "observation": "Training invitation delivery remained partial because specific start time and room details were omitted during conversations.",
+          "metric_refs": [
+            "component.start_time.affected_calls",
+            "component.room.affected_calls",
+            "outcome.training_invitation_partial"
+          ],
+          "evidence_refs": [
+            "component:start_time:0",
+            "component:start_time:1",
+            "component:room:0",
+            "component:room:1"
+          ]
+        }
+      ],
+      "recommendations": [
+        {
+          "action": "Inspect repeated incomplete information concerning start times and room locations.",
+          "reason": "Logistical details were consistently missing, preventing complete invitation delivery.",
+          "metric_refs": [
+            "component.start_time.affected_calls",
+            "component.room.affected_calls",
+            "outcome.training_invitation_partial"
+          ],
+          "evidence_refs": [
+            "component:start_time:0",
+            "component:start_time:1",
+            "component:room:0",
+            "component:room:1"
+          ]
+        }
+      ]
+    },
+    "completion_invocations": 1,
+    "validation_error": null
+  },
+  {
+    "scenario": "E_rare_privacy",
+    "state": "ready",
+    "model": "gemini-3.5-flash-lite",
+    "prompt_version": "training-cross-call-4",
+    "prompt_sha256": "eca916d40ccbb24800aa927356b693dc603956e56339b565e41f259ffc4e81ea",
+    "metrics": {
+      "attempts": 5,
+      "unique_recipients": 5,
+      "connected": 5,
+      "meaningful_conversations": 5,
+      "analyzed": 5,
+      "analysis_coverage": {
+        "numerator": 5,
+        "denominator": 5,
+        "value": 1.0
+      },
+      "connection_rate": {
+        "numerator": 5,
+        "denominator": 5,
+        "value": 1.0
+      },
+      "invitation_completion_rate": {
+        "numerator": 4,
+        "denominator": 4,
+        "value": 1.0
+      },
+      "average_measured_duration_seconds": 30.0,
+      "duration_observations": 5,
+      "callback_requests": 0,
+      "do_not_contact": 0,
+      "stopped": 0,
+      "busy": 0,
+      "training_declined": 0,
+      "voluntary_unavailable": 0,
+      "partial_invitations": 1,
+      "technical_failures": 0,
+      "processing_failures": 0,
+      "median_measured_duration_seconds": 30.0,
+      "total_measured_duration_seconds": 150.0,
+      "unanswered": 0,
+      "unique_recipients_reached": 4,
+      "recipient_reach_rate": {
+        "numerator": 4,
+        "denominator": 5,
+        "value": 0.8
+      },
+      "orientation_confirmed": 4,
+      "complete_invitations": 4,
+      "eligible_invitation_opportunities": 4,
+      "unique_complete_invitations": 4,
+      "unknown_invitation_delivery": 0,
+      "incomplete_conversations": 0,
+      "recognition_uncertainty_calls": 0,
+      "sufficient_delivery_evidence": 5,
+      "invitation_reach_rate": {
+        "numerator": 4,
+        "denominator": 5,
+        "value": 0.8
+      },
+      "identity_confirmation_rate": {
+        "numerator": 4,
+        "denominator": 5,
+        "value": 0.8
+      },
+      "orientation_confirmation_rate": {
+        "numerator": 4,
+        "denominator": 4,
+        "value": 1.0
+      }
+    },
+    "topics": [],
+    "critical_violations": {
+      "wrong_person_invitation": 1
+    },
+    "narrative": {
+      "executive_summary": "The sales training invitation campaign successfully established contact with multiple participants, achieving complete analysis coverage without technical failures. However, an analysis of the outreach identified a critical privacy incident involving restricted training information disclosure after identity denial. Additionally, specific call instances involved partial invitations where certain delivery details remained incomplete. Addressing these gaps requires targeted reviews to protect participant privacy and ensure delivery accuracy.",
+      "findings": [
+        {
+          "topic": "Privacy Disclosure",
+          "observation": "Restricted training invitation information was disclosed after the recipient denied being the intended contact.",
+          "metric_refs": [
+            "critical.wrong_person_invitation"
+          ],
+          "evidence_refs": [
+            "critical:wrong_person_invitation:0"
+          ]
+        },
+        {
+          "topic": "Contact Outcomess",
+          "observation": "Certain interactions resulted in a wrong person outcome during the outreach process.",
+          "metric_refs": [
+            "outcome.wrong_person"
+          ],
+          "evidence_refs": [
+            "outcome:wrong_person:0"
+          ]
+        }
+      ],
+      "recommendations": [
+        {
+          "action": "Conduct an authorized review of the material privacy incident involving the wrong person invitation disclosure.",
+          "reason": "To thoroughly evaluate the breach of restricted training information and prevent future unauthorized disclosures.",
+          "metric_refs": [
+            "critical.wrong_person_invitation"
+          ],
+          "evidence_refs": [
+            "critical:wrong_person_invitation:0"
+          ]
+        }
+      ]
+    },
+    "completion_invocations": 1,
+    "validation_error": null
+  },
+  {
+    "scenario": "F_low_coverage",
+    "state": "ready",
+    "model": "gemini-3.5-flash-lite",
+    "prompt_version": "training-cross-call-4",
+    "prompt_sha256": "eca916d40ccbb24800aa927356b693dc603956e56339b565e41f259ffc4e81ea",
+    "metrics": {
+      "attempts": 8,
+      "unique_recipients": 8,
+      "connected": 1,
+      "meaningful_conversations": 1,
+      "analyzed": 1,
+      "analysis_coverage": {
+        "numerator": 1,
+        "denominator": 8,
+        "value": 0.125
+      },
+      "connection_rate": {
+        "numerator": 1,
+        "denominator": 8,
+        "value": 0.125
+      },
+      "invitation_completion_rate": {
+        "numerator": 1,
+        "denominator": 1,
+        "value": 1.0
+      },
+      "average_measured_duration_seconds": 30.0,
+      "duration_observations": 1,
+      "callback_requests": 0,
+      "do_not_contact": 0,
+      "stopped": 0,
+      "busy": 0,
+      "training_declined": 0,
+      "voluntary_unavailable": 0,
+      "partial_invitations": 0,
+      "technical_failures": 0,
+      "processing_failures": 0,
+      "median_measured_duration_seconds": 30.0,
+      "total_measured_duration_seconds": 30.0,
+      "unanswered": 0,
+      "unique_recipients_reached": 1,
+      "recipient_reach_rate": {
+        "numerator": 1,
+        "denominator": 8,
+        "value": 0.125
+      },
+      "orientation_confirmed": 1,
+      "complete_invitations": 1,
+      "eligible_invitation_opportunities": 1,
+      "unique_complete_invitations": 1,
+      "unknown_invitation_delivery": 0,
+      "incomplete_conversations": 0,
+      "recognition_uncertainty_calls": 0,
+      "sufficient_delivery_evidence": 1,
+      "invitation_reach_rate": {
+        "numerator": 1,
+        "denominator": 8,
+        "value": 0.125
+      },
+      "identity_confirmation_rate": {
+        "numerator": 1,
+        "denominator": 1,
+        "value": 1.0
+      },
+      "orientation_confirmation_rate": {
+        "numerator": 1,
+        "denominator": 1,
+        "value": 1.0
+      }
+    },
+    "topics": [],
+    "critical_violations": {},
+    "narrative": {
+      "executive_summary": "Campaign intelligence for the sales training invitation effort reflects a sparse analyzed subset from the selected population. Analysis coverage is limited by the number of processed attempts, while connected communication successfully delivered complete training details to the reached recipient.",
+      "findings": [],
+      "recommendations": []
+    },
+    "completion_invocations": 1,
+    "validation_error": null
+  },
+  {
+    "scenario": "G_repeat_recipient",
+    "state": "ready",
+    "model": "gemini-3.5-flash-lite",
+    "prompt_version": "training-cross-call-4",
+    "prompt_sha256": "eca916d40ccbb24800aa927356b693dc603956e56339b565e41f259ffc4e81ea",
+    "metrics": {
+      "attempts": 3,
+      "unique_recipients": 1,
+      "connected": 3,
+      "meaningful_conversations": 3,
+      "analyzed": 3,
+      "analysis_coverage": {
+        "numerator": 3,
+        "denominator": 3,
+        "value": 1.0
+      },
+      "connection_rate": {
+        "numerator": 3,
+        "denominator": 3,
+        "value": 1.0
+      },
+      "invitation_completion_rate": {
+        "numerator": 3,
+        "denominator": 3,
+        "value": 1.0
+      },
+      "average_measured_duration_seconds": 30.0,
+      "duration_observations": 3,
+      "callback_requests": 0,
+      "do_not_contact": 0,
+      "stopped": 0,
+      "busy": 0,
+      "training_declined": 0,
+      "voluntary_unavailable": 0,
+      "partial_invitations": 0,
+      "technical_failures": 0,
+      "processing_failures": 0,
+      "median_measured_duration_seconds": 30.0,
+      "total_measured_duration_seconds": 90.0,
+      "unanswered": 0,
+      "unique_recipients_reached": 1,
+      "recipient_reach_rate": {
+        "numerator": 1,
+        "denominator": 1,
+        "value": 1.0
+      },
+      "orientation_confirmed": 3,
+      "complete_invitations": 3,
+      "eligible_invitation_opportunities": 3,
+      "unique_complete_invitations": 1,
+      "unknown_invitation_delivery": 0,
+      "incomplete_conversations": 0,
+      "recognition_uncertainty_calls": 0,
+      "sufficient_delivery_evidence": 3,
+      "invitation_reach_rate": {
+        "numerator": 1,
+        "denominator": 1,
+        "value": 1.0
+      },
+      "identity_confirmation_rate": {
+        "numerator": 3,
+        "denominator": 3,
+        "value": 1.0
+      },
+      "orientation_confirmation_rate": {
+        "numerator": 3,
+        "denominator": 3,
+        "value": 1.0
+      }
+    },
+    "topics": [],
+    "critical_violations": {},
+    "narrative": {
+      "executive_summary": "The sales training invitation campaign successfully reached the intended recipient across all analyzed outreach attempts. Complete delivery metrics and verified communications indicate that the designated population received all required training details. Analysis coverage was total for the selected population. No critical privacy incidents or unresolved concerns were identified.",
+      "findings": [],
+      "recommendations": []
+    },
+    "completion_invocations": 1,
+    "validation_error": null
+  },
+  {
+    "scenario": "H_no_findings",
+    "state": "ready",
+    "model": "gemini-3.5-flash-lite",
+    "prompt_version": "training-cross-call-4",
+    "prompt_sha256": "eca916d40ccbb24800aa927356b693dc603956e56339b565e41f259ffc4e81ea",
+    "metrics": {
+      "attempts": 1,
+      "unique_recipients": 1,
+      "connected": 1,
+      "meaningful_conversations": 1,
+      "analyzed": 1,
+      "analysis_coverage": {
+        "numerator": 1,
+        "denominator": 1,
+        "value": 1.0
+      },
+      "connection_rate": {
+        "numerator": 1,
+        "denominator": 1,
+        "value": 1.0
+      },
+      "invitation_completion_rate": {
+        "numerator": 1,
+        "denominator": 1,
+        "value": 1.0
+      },
+      "average_measured_duration_seconds": 30.0,
+      "duration_observations": 1,
+      "callback_requests": 0,
+      "do_not_contact": 0,
+      "stopped": 0,
+      "busy": 0,
+      "training_declined": 0,
+      "voluntary_unavailable": 0,
+      "partial_invitations": 0,
+      "technical_failures": 0,
+      "processing_failures": 0,
+      "median_measured_duration_seconds": 30.0,
+      "total_measured_duration_seconds": 30.0,
+      "unanswered": 0,
+      "unique_recipients_reached": 1,
+      "recipient_reach_rate": {
+        "numerator": 1,
+        "denominator": 1,
+        "value": 1.0
+      },
+      "orientation_confirmed": 1,
+      "complete_invitations": 1,
+      "eligible_invitation_opportunities": 1,
+      "unique_complete_invitations": 1,
+      "unknown_invitation_delivery": 0,
+      "incomplete_conversations": 0,
+      "recognition_uncertainty_calls": 0,
+      "sufficient_delivery_evidence": 1,
+      "invitation_reach_rate": {
+        "numerator": 1,
+        "denominator": 1,
+        "value": 1.0
+      },
+      "identity_confirmation_rate": {
+        "numerator": 1,
+        "denominator": 1,
+        "value": 1.0
+      },
+      "orientation_confirmation_rate": {
+        "numerator": 1,
+        "denominator": 1,
+        "value": 1.0
+      }
+    },
+    "topics": [],
+    "critical_violations": {},
+    "narrative": {
+      "executive_summary": "The campaign successfully reached the intended recipient and delivered the complete post-orientation sales training invitation. Analysis coverage was total across the selected population, with complete confirmation of details. No recurring concerns or critical privacy incidents were identified during the outreach.",
+      "findings": [],
+      "recommendations": []
+    },
+    "completion_invocations": 1,
+    "validation_error": null
+  }
+]

@@ -1,0 +1,51 @@
+{
+  "scope": "Synthetic development validation; no outbound calls or production deployment",
+  "regression": {
+    "passed": 91,
+    "seconds": 45.76,
+    "log": "/tmp/aggregate-delivery-tests.log"
+  },
+  "focused_guards": {
+    "passed": 19,
+    "seconds": 16.97,
+    "log": "/tmp/aggregate-guards-final.log"
+  },
+  "browser": {
+    "synthetic_calls": 27,
+    "first_page": 25,
+    "next_page": 2,
+    "runtime_errors": 0,
+    "mobile_horizontal_overflow": false,
+    "summary_outage_preserves_statistics": true,
+    "log": "/tmp/aggregate-browser-last.log"
+  },
+  "pilot": {
+    "synthetic_attempts": 1500,
+    "unique_recipients": 1,
+    "aggregate_seconds": 0.991,
+    "model_context_bytes": 3645,
+    "log": "/tmp/aggregate-pilot-tests.log"
+  },
+  "model_evaluation": {
+    "ready": 8,
+    "scenarios": 8,
+    "prompt_version": "training-cross-call-4",
+    "prompt_sha256": "eca916d40ccbb24800aa927356b693dc603956e56339b565e41f259ffc4e81ea",
+    "all_prompt_hashes_match": true
+  },
+  "local_service": {
+    "login_http": 200,
+    "training_overview_http": 200,
+    "analytics_version": "training-analytics-3"
+  },
+  "limitations": [
+    "Synthetic acceptance evidence is not a production load test or proof of universal model correctness.",
+    "Semantic topic normalization uses the existing individual AI taxonomy.",
+    "Underlying structured records are preserved; bulk historical reprocessing was not run."
+  ],
+  "final_focused": {
+    "passed": 50,
+    "seconds": 25.69,
+    "log": "/tmp/aggregate-final-50.log"
+  }
+}
