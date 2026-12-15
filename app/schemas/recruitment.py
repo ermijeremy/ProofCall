@@ -27,6 +27,7 @@ class RecruitmentConfig(BaseModel):
     purpose: Literal["recruitment", "questionnaire", "post_orientation_sales_training"] = "recruitment"
     training_start_date_iso: str = Field(default="", max_length=10)
     training_day_period_confirmed: StrictBool = False
+    training_execution_mode: Literal['baseline','classifier_free','agent_led'] = 'baseline'
     questions: list[str] = Field(default_factory=list, max_length=20)
     training_location: str = Field(default="Training room, Addis Ababa (sample)", min_length=1, max_length=500)
     training_calendar: Literal["ethiopian", "gregorian"] = "ethiopian"
@@ -100,6 +101,8 @@ class RecruitmentConfig(BaseModel):
 
     @model_validator(mode="after")
     def require_questions(self):
+        if self.purpose!='post_orientation_sales_training' and self.training_execution_mode!='baseline':
+            raise ValueError('Experimental execution modes apply only to training campaigns')
         if self.purpose == 'questionnaire' and not self.questions:
             raise ValueError('Add at least one question for a questionnaire campaign')
         return self

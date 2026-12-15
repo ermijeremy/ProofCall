@@ -207,6 +207,21 @@ def test_bounded_retries_and_manual_refresh(setup, db, data):
     assert provider.executions == 0
 
 
+def test_missing_failed_upstream_analysis_is_actionable_and_not_retried_as_none(setup,db,data):
+    client,provider,remote=setup
+    current=make_call(db,remote,data);attach(provider,current,data);queue(db,current,data)
+    provider.calls[current.provider_call_id]['result']={'analysis_error':'training_missing_evidence'}
+    job=db.get(Job,current.request_id);job.payload={**job.payload,'analysis':None};db.commit()
+    assert reports.process_jobs(db,remote)==0
+    job=db.get(Job,current.request_id)
+    assert job.status=='failed'
+    assert job.attempts==1
+    assert 'Regenerate analysis' in job.last_error
+    assert 'NoneType' not in job.last_error
+    assert not db.get(Head,current.request_id)
+    assert provider.executions==0
+
+
 def test_late_job_cannot_overwrite_new_generation(setup, db, data, monkeypatch):
     client, provider, remote = setup
     current = make_call(db, remote, data)
@@ -593,3 +608,38 @@ def test_minimal_webhook_recovers_operational_facts_from_owned_status(
     assert (
         metrics["connected"] == 1 and metrics["average_measured_duration_seconds"] == 42
     )
+
+
+def agent_led_data(data):
+    value=deepcopy(data)
+    runtime=value['transcript']['recruitment_runtime']
+    runtime.update(execution_mode='agent_led',analysis_contract_version=2)
+    runtime['audio_delivery_events']=[{'event_id':e['event_id'],'response_id':e['response_id'],'method':'backend_transmission_plus_estimated_device_tail'} for e in runtime.pop('delivery_events')]
+    value['transcript']['transcript_version']='agent-led-synthetic-version'
+    value['transcript']['training_report']['transcript_version']='agent-led-synthetic-version'
+    return value
+
+
+def test_agent_led_passive_delivery_contract_reaches_dashboard_without_dialing(setup,db,data):
+    candidate=agent_led_data(data)
+    current=ready(setup,db,candidate)
+    head=db.get(Head,current.request_id)
+    assert head is not None
+    revision=db.get(Revision,head.revision_id)
+    assert revision.provenance['execution_mode']=='agent_led'
+    assert revision.analysis['training_invitation_status']=='completed'
+    assert revision.provenance['analysis_contract_version']==2
+
+
+def test_agent_led_report_cannot_claim_delivery_without_passive_transport(data):
+    candidate=agent_led_data(data)
+    candidate['transcript']['recruitment_runtime']['audio_delivery_events']=[]
+    with pytest.raises(ValueError,match='matching passive audio evidence'):
+        reports.report_for(candidate['analysis'],candidate['transcript'])
+
+
+def test_agent_led_unknown_contract_fails_closed(data):
+    candidate=agent_led_data(data)
+    candidate['transcript']['recruitment_runtime']['analysis_contract_version']=999
+    with pytest.raises(ValueError,match='Unsupported agent-led'):
+        reports.report_for(candidate['analysis'],candidate['transcript'])

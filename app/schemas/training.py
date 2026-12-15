@@ -141,6 +141,7 @@ def payload(config):
             "metadata": {
                 "teleexpert_runtime_policy": POLICY,
                 "campaign_id": CAMPAIGN_ID,
+                **({'training_execution_mode':config.training_execution_mode} if config.training_execution_mode!='baseline' else {}),
                 "training_settings": {
                     "start_date_iso": config.training_start_date_iso,
                     "day_period_operator_confirmed": config.training_day_period_confirmed,
@@ -151,7 +152,7 @@ def payload(config):
     }
 
 
-def supports(capabilities):
+def supports(capabilities,execution_mode='baseline'):
     providers = capabilities.get("providers", [])
     if isinstance(providers, dict):
         providers = list(providers.values())
@@ -162,6 +163,7 @@ def supports(capabilities):
         and POLICY in p.get("supported_runtime_policies", [])
         and type(p.get("runtime_policy_revisions", {}).get(POLICY)) is int
         and p["runtime_policy_revisions"][POLICY] >= 1
+        and (execution_mode=='baseline' or execution_mode in p.get('training_execution_modes',[]))
         for p in providers
     )
 

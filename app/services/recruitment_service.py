@@ -186,7 +186,7 @@ def prepare_assistant(db: Session, campaign_id: str, client: TeleExpertClient, *
     original_assistant=current.assistant_id
     if config.purpose == 'post_orientation_sales_training':
         from app.schemas.training import supports
-        if not supports(client.provider_capabilities()):
+        if not supports(client.provider_capabilities(),config.training_execution_mode):
             raise RecruitmentConflict('Backend does not support the post-orientation training runtime')
     if config.purpose=='recruitment' and (config.conversation_policy=='natural-v6' or not current.assistant_id or refresh_contract):
         capabilities=client.provider_capabilities()
@@ -203,6 +203,8 @@ def prepare_assistant(db: Session, campaign_id: str, client: TeleExpertClient, *
             from app.schemas.training import POLICY
             if preview.get('profile',{}).get('runtime_policy') != POLICY:
                 raise RecruitmentConflict('Pinned assistant has the wrong campaign policy')
+            if preview.get('profile',{}).get('training_execution_mode','baseline')!=config.training_execution_mode:
+                raise RecruitmentConflict('Pinned assistant has a different training execution mode; prepare a fresh version')
         if config.purpose != 'recruitment' or (profile_ready(preview.get('profile',{})) and current_agent_content(preview)):
             return current
     response = client.create_assistant(assistant_payload(config))

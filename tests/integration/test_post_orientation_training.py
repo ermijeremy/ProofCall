@@ -42,6 +42,22 @@ def test_capability_list_and_mapping():
     assert not supports({'providers':[]})
 
 
+def test_agent_led_selection_requires_explicit_backend_support():
+    definition=assistant_payload(training(training_execution_mode='agent_led'))['definition']
+    assert definition['metadata']['training_execution_mode']=='agent_led'
+    provider={'id':'gemini_live','supported_runtime_policies':[POLICY],'runtime_policy_revisions':{POLICY:1}}
+    assert not supports({'providers':[provider]},execution_mode='agent_led')
+    provider['training_execution_modes']=['baseline','agent_led']
+    assert supports({'providers':[provider]},execution_mode='agent_led')
+    assert not supports({'providers':[provider]},execution_mode='classifier_free')
+    assert 'training_execution_mode' not in assistant_payload(training())['definition']['metadata']
+
+
+def test_recruitment_campaign_cannot_enable_training_runtime():
+    with pytest.raises(ValueError):
+        RecruitmentConfig(training_execution_mode='agent_led')
+
+
 def test_new_campaign_can_be_saved_without_changing_old(setup):
     client,provider,db=setup
     old=client.post(BASE+'/campaigns',headers=AUTH,json=RecruitmentConfig().model_dump(mode='json')).json()

@@ -33,6 +33,10 @@ from app.models.training_intelligence import (
 from app.schemas.training import TrainingResult
 
 PURPOSE = "post_orientation_sales_training"
+
+
+class UpstreamAnalysisUnavailable(ValueError):
+    """Terminal provider extraction failure; retrying None cannot repair it."""
 VERSION = "training-analytics-2"
 TERMINAL = {
     "completed",
@@ -259,6 +263,19 @@ def report_for(analysis, transcript):
         for c in report["components"]
     ):
         raise ValueError("Invalid component status")
+    runtime=transcript.get('recruitment_runtime',{})
+    if runtime.get('execution_mode')=='agent_led':
+        if runtime.get('analysis_contract_version')!=2:
+            raise ValueError('Unsupported agent-led evidence contract')
+        audio={e.get('event_id'):e.get('response_id') for e in runtime.get('audio_delivery_events',[]) if isinstance(e,dict)}
+        turns=transcript.get('turns',[])
+        for component in report['components']:
+            if component['status']!='correct':continue
+            index=component.get('turn_index')
+            response=turns[index].get('response_id') if type(index) is int and 0<=index<len(turns) else None
+            references=component.get('delivery_event_ids',[])
+            if not response or not references or any(audio.get(identity)!=response for identity in references):
+                raise ValueError('Agent-led delivery requires matching passive audio evidence')
     return deepcopy(report)
 
 
@@ -363,6 +380,10 @@ def process_jobs(db, client, limit=10, now=None):
             transcript = client.get_transcript(current.provider_call_id)
             if len(json.dumps(transcript, ensure_ascii=False).encode()) > 2000000:
                 raise ValueError("Transcript exceeds artifact limit")
+            if not isinstance(source.get('analysis'), dict):
+                if (latest.get('result') or {}).get('analysis_error'):
+                    raise UpstreamAnalysisUnavailable('TeleExpert analysis failed evidence validation. Regenerate analysis after reviewing the transcript; no validated summary was stored.')
+                raise ValueError('TeleExpert analysis is not available yet; no validated summary was stored')
             analysis = validate(source["analysis"], transcript)
             report = report_for(analysis, transcript)
             if transcript.get("call_id") != current.provider_call_id:
@@ -432,6 +453,8 @@ def process_jobs(db, client, limit=10, now=None):
                         "runtime_exit": transcript.get("recruitment_runtime", {}).get(
                             "exit_reason"
                         ),
+                        "execution_mode": transcript.get('recruitment_runtime',{}).get('execution_mode','baseline'),
+                        "analysis_contract_version": transcript.get('recruitment_runtime',{}).get('analysis_contract_version',1),
                         "transcript_version": transcript.get("transcript_version"),
                     },
                 )
@@ -464,7 +487,7 @@ def process_jobs(db, client, limit=10, now=None):
             job = db.get(Job, request_id)
             if job and job.lease_token == token and job.generation == generation:
                 job.attempts += 1
-                job.status = "failed" if job.attempts >= 3 else "pending"
+                job.status = "failed" if isinstance(exc,UpstreamAnalysisUnavailable) or job.attempts >= 3 else "pending"
                 job.due_at = now + timedelta(seconds=30 * 2**job.attempts)
                 job.last_error = message[:300]
                 job.lease_until = job.lease_token = None
